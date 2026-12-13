@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Sparkles, LayoutGrid, LogIn, CreditCard, Shield } from "lucide-react";
+import { Sparkles, LayoutGrid, LogIn, CreditCard, Shield, Compass } from "lucide-react";
 
 export function TopNav() {
   const pathname = usePathname();
@@ -20,6 +20,17 @@ export function TopNav() {
         </Link>
 
         <nav className="flex items-center gap-2 text-sm">
+          <Link
+            href="/gallery"
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
+              pathname === "/gallery"
+                ? "bg-surface text-white"
+                : "text-slate-300 hover:bg-surface hover:text-white"
+            }`}
+          >
+            <Compass className="h-4 w-4" />
+            Gallery
+          </Link>
           <Link
             href="/dashboard"
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${

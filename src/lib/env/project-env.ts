@@ -7,6 +7,7 @@ import {
   writeAppFile,
 } from "@/lib/sandbox/e2b";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { getRuntimeAiProxyEnv } from "@/lib/runtime/ai-proxy";
 
 export const ENV_KEY_REGEX = /^[A-Z][A-Z0-9_]{0,63}$/;
 export const RESERVED_ENV_KEYS = new Set([
@@ -15,6 +16,9 @@ export const RESERVED_ENV_KEYS = new Set([
   "PORT",
   "VERCEL",
   "VERCEL_URL",
+  "APPFORGE_AI_PROXY_URL",
+  "APPFORGE_AI_PROXY_TOKEN",
+  "APPFORGE_PROJECT_ID",
 ]);
 
 export const SANDBOX_DATABASE_URL = "file:/home/user/app/prisma/dev.db";
@@ -245,10 +249,18 @@ function escapeDotEnvValue(value: string): string {
     .replace(/\n/g, "\\n");
 }
 
-export function formatSandboxDotEnv(envMap: Record<string, string>): string {
-  const lines: string[] = [
-    `DATABASE_URL="${SANDBOX_DATABASE_URL}"`,
-  ];
+export function formatSandboxDotEnv(
+  envMap: Record<string, string>,
+  systemEnv?: Record<string, string>
+): string {
+  const lines: string[] = [`DATABASE_URL="${SANDBOX_DATABASE_URL}"`];
+
+  if (systemEnv) {
+    for (const key of Object.keys(systemEnv).sort()) {
+      if (key === "DATABASE_URL" || !ENV_KEY_REGEX.test(key)) continue;
+      lines.push(`${key}="${escapeDotEnvValue(systemEnv[key])}"`);
+    }
+  }
 
   const sortedKeys = Object.keys(envMap).sort();
   for (const key of sortedKeys) {
@@ -260,15 +272,18 @@ export function formatSandboxDotEnv(envMap: Record<string, string>): string {
 }
 
 /**
- * Writes the project's env vars into /home/user/app/.env inside the running E2B sandbox
- * and optionally restarts Next.js dev server so process.env updates take effect.
+ * Writes the project's env vars + built-in AI proxy credentials into /home/user/app/.env
+ * inside the running E2B sandbox and optionally restarts Next.js dev server.
  */
 export async function syncEnvVarsToSandbox(
   sandbox: Sandbox,
   envMap: Record<string, string>,
-  options?: { restartServer?: boolean }
+  options?: { restartServer?: boolean; projectId?: string; origin?: string }
 ): Promise<{ restarted: boolean }> {
-  const content = formatSandboxDotEnv(envMap);
+  const proxyEnv = options?.projectId
+    ? getRuntimeAiProxyEnv(options.projectId, options.origin)
+    : undefined;
+  const content = formatSandboxDotEnv(envMap, proxyEnv);
   await writeAppFile(sandbox, ".env", content);
 
   if (options?.restartServer) {

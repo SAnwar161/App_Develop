@@ -31,7 +31,7 @@ export default async function DashboardPage() {
         supabase
           .from("projects")
           .select(
-            "id, name, initial_prompt, status, preview_url, deploy_url, updated_at"
+            "id, name, initial_prompt, status, preview_url, deploy_url, spec_json, updated_at"
           )
           .order("updated_at", { ascending: false }),
         supabase

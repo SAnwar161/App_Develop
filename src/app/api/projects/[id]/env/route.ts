@@ -128,6 +128,8 @@ export async function POST(request: Request, context: RouteContext) {
         const envMap = await getProjectEnvMap(projectId);
         const syncRes = await syncEnvVarsToSandbox(session.sandbox, envMap, {
           restartServer: true,
+          projectId,
+          origin: new URL(request.url).origin,
         });
         syncedToSandbox = true;
         restartedServer = syncRes.restarted;
@@ -184,6 +186,8 @@ export async function DELETE(request: Request, context: RouteContext) {
         const envMap = await getProjectEnvMap(projectId);
         await syncEnvVarsToSandbox(session.sandbox, envMap, {
           restartServer: true,
+          projectId,
+          origin: new URL(request.url).origin,
         });
         syncedToSandbox = true;
       }

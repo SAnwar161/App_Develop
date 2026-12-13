@@ -103,3 +103,87 @@ export async function DELETE(request: Request, context: RouteContext) {
     );
   }
 }
+
+/**
+ * Updates project showcase visibility (Publish / Unpublish to Public App Gallery).
+ */
+export async function PATCH(request: Request, context: RouteContext) {
+  try {
+    const { id } = await context.params;
+    if (!UUID_REGEX.test(id)) {
+      return NextResponse.json(
+        { error: "Sign in to publish projects to the community gallery." },
+        { status: 400 }
+      );
+    }
+
+    const body = (await request.json().catch(() => ({}))) as {
+      isPublic?: boolean;
+    };
+    if (typeof body.isPublic !== "boolean") {
+      return NextResponse.json(
+        { error: "Provide boolean `isPublic`." },
+        { status: 400 }
+      );
+    }
+
+    const supabase = await createServerSupabaseClient();
+    if (!supabase) {
+      return NextResponse.json(
+        { error: "Supabase is not configured." },
+        { status: 400 }
+      );
+    }
+
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const { data: existing, error: fetchErr } = await supabase
+      .from("projects")
+      .select("spec_json")
+      .eq("id", id)
+      .eq("user_id", user.id)
+      .single();
+
+    if (fetchErr || !existing) {
+      return NextResponse.json({ error: "Project not found." }, { status: 404 });
+    }
+
+    const nextSpec =
+      existing.spec_json && typeof existing.spec_json === "object"
+        ? { ...(existing.spec_json as Record<string, unknown>) }
+        : {};
+    nextSpec.isPublic = body.isPublic;
+    if (body.isPublic) {
+      nextSpec.publishedAt = new Date().toISOString();
+    }
+
+    const { error: updateErr } = await supabase
+      .from("projects")
+      .update({
+        spec_json: nextSpec,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", id)
+      .eq("user_id", user.id);
+
+    if (updateErr) {
+      return NextResponse.json({ error: updateErr.message }, { status: 500 });
+    }
+
+    return NextResponse.json({ ok: true, id, isPublic: body.isPublic });
+  } catch (error) {
+    console.error("Project PATCH error:", error);
+    return NextResponse.json(
+      {
+        error:
+          error instanceof Error ? error.message : "Failed to update project.",
+      },
+      { status: 500 }
+    );
+  }
+}

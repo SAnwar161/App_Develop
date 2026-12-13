@@ -212,7 +212,8 @@ export const APP_TYPE_PRESETS: AppTypePreset[] = [
       "Focus on the agent's inputs/triggers, multi-step tools or stages, and how outputs/runs are stored and reviewed.",
     builderGuidance: `Build an interactive AI AGENT WORKSPACE application:
 - Store Agents/Workflows, Tool configurations, and Execution Runs (with step-by-step trace logs, status, inputs, outputs, and timestamps) in Prisma SQLite.
-- Provide a clean Agent Console UI where users can configure an agent's instructions/tools, trigger a multi-step run via API route, watch step results, inspect saved run history, and toggle active/paused triggers.`,
+- Provide a clean Agent Console UI where users can configure an agent's instructions/tools, trigger a multi-step run via API route, watch step results, inspect saved run history, and toggle active/paused triggers.
+- Live AI completions: Your server-side API routes have \`process.env.APPFORGE_AI_PROXY_URL\`, \`process.env.APPFORGE_AI_PROXY_TOKEN\`, and \`process.env.APPFORGE_PROJECT_ID\` pre-configured. Call \`fetch(process.env.APPFORGE_AI_PROXY_URL, { method: "POST", headers: { "Content-Type": "application/json", Authorization: \`Bearer \${process.env.APPFORGE_AI_PROXY_TOKEN}\` }, body: JSON.stringify({ projectId: process.env.APPFORGE_PROJECT_ID, system, prompt }) })\` to get real AI output (\`{ text }\`), with a clean deterministic fallback if the proxy is unreachable during offline testing.`,
   },
   {
     id: "saas-app",

@@ -48,6 +48,7 @@ export interface ProjectRecord {
   sandbox_id?: string | null;
   preview_url: string | null;
   deploy_url: string | null;
+  spec_json?: Record<string, unknown> | null;
   updated_at: string;
 }
 

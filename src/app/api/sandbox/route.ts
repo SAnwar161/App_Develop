@@ -143,14 +143,15 @@ export async function POST(request: Request) {
         resolvedSnapshotKey
       );
 
-      // Sync any saved per-app environment variables into the booted sandbox
+      // Sync built-in AI proxy credentials + any saved per-app env vars into the booted sandbox
       try {
         const envMap = await getProjectEnvMap(input.projectId);
-        if (Object.keys(envMap).length > 0) {
-          await syncEnvVarsToSandbox(session.sandbox, envMap, {
-            restartServer: true,
-          });
-        }
+        const reqOrigin = new URL(request.url).origin;
+        await syncEnvVarsToSandbox(session.sandbox, envMap, {
+          restartServer: Object.keys(envMap).length > 0,
+          projectId: input.projectId,
+          origin: reqOrigin,
+        });
       } catch (envErr) {
         console.warn("Non-fatal env sync on boot failed:", envErr);
       }

@@ -13,6 +13,7 @@ import {
 } from "@/lib/deploy/vercel";
 import { connectExistingSandbox, isE2BConfigured } from "@/lib/sandbox/e2b";
 import { getProjectEnvMap } from "@/lib/env/project-env";
+import { getRuntimeAiProxyEnv } from "@/lib/runtime/ai-proxy";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
 export const maxDuration = 120;
@@ -115,8 +116,16 @@ export async function POST(request: Request) {
         .eq("id", authedUserId);
     }
 
-    // 4. Load per-app env vars, upload files (auto-switching Prisma sqlite -> postgresql if Postgres URL provided) & deploy
+    // 4. Load per-app env vars + built-in AI proxy credentials, upload files & deploy
     const projectEnvVars = await getProjectEnvMap(projectId);
+    const runtimeProxyEnv = getRuntimeAiProxyEnv(
+      projectId,
+      new URL(request.url).origin
+    );
+    const mergedDeployEnv = {
+      ...runtimeProxyEnv,
+      ...projectEnvVars,
+    };
     const files = await collectSandboxFilesForVercel(session.sandbox, {
       convertPrismaToPostgres: usePostgres,
     });
@@ -127,7 +136,7 @@ export async function POST(request: Request) {
       appName,
       files,
       databaseUrl: resolvedDbUrl || undefined,
-      envVars: projectEnvVars,
+      envVars: mergedDeployEnv,
     });
 
     if (supabase && authedUserId && UUID_REGEX.test(projectId)) {
