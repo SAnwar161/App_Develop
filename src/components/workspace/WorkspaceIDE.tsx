@@ -17,6 +17,7 @@ import {
   ExternalLink,
   Eye,
   FileCode2,
+  GitBranch,
   Globe,
   History,
   ImagePlus,
@@ -42,6 +43,7 @@ import { getAppTypePreset, type AppBuildType } from "@/lib/app-types";
 import { compressImageFile } from "@/lib/image-utils";
 import { STARTER_WORKSPACE_FILES } from "@/lib/starter-files";
 import { EnvVarsModal } from "@/components/workspace/EnvVarsModal";
+import { GitHubPushModal } from "@/components/workspace/GitHubPushModal";
 import { QrPreviewPopover } from "@/components/workspace/QrPreviewPopover";
 import type {
   AgentToolStep,
@@ -142,6 +144,7 @@ export function WorkspaceIDE({
   const [exportingZip, setExportingZip] = useState(false);
   const [showEnvModal, setShowEnvModal] = useState(false);
   const [envVarCount, setEnvVarCount] = useState(0);
+  const [showGitHubModal, setShowGitHubModal] = useState(false);
 
   // Phase 4: 1-Vercel-Project-per-User deployment state
   const [showDeployMenu, setShowDeployMenu] = useState(false);
@@ -1365,6 +1368,18 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
               <Download className="h-3.5 w-3.5" />
             )}
             <span className="hidden sm:inline">Export ZIP</span>
+          </button>
+
+          {/* 1-Click Push to GitHub */}
+          <button
+            type="button"
+            disabled={!sandboxId}
+            onClick={() => setShowGitHubModal(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-slate-300 transition hover:border-slate-500 hover:text-white disabled:opacity-50"
+            title="Push generated app to a new or existing GitHub repository"
+          >
+            <GitBranch className="h-3.5 w-3.5 text-sky-400" />
+            <span className="hidden md:inline">GitHub</span>
           </button>
 
           {/* Phase 4: 1-Vercel-Project-per-User Deploy */}
@@ -2664,6 +2679,19 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
         projectId={projectId}
         sandboxId={sandboxId}
         onSynced={handleEnvSynced}
+      />
+
+      {/* 1-Click Push to GitHub Modal */}
+      <GitHubPushModal
+        open={showGitHubModal}
+        onClose={() => setShowGitHubModal(false)}
+        projectId={projectId}
+        projectName={projectName}
+        sandboxId={sandboxId}
+        onPushed={(repoUrl) => {
+          appendLog(`Pushed generated app to GitHub: ${repoUrl}`);
+          showToast("Pushed app to GitHub repository!");
+        }}
       />
 
       {/* Toast Notification */}
