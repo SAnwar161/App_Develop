@@ -16,7 +16,11 @@ import {
   PLAN_ONLY_SYSTEM_PROMPT,
 } from "@/lib/ai/prompts";
 import { getAppTypePreset } from "@/lib/app-types";
-import { deductCredits, getUserCreditBalance } from "@/lib/billing/credits";
+import {
+  deductCredits,
+  extractTokenUsage,
+  getUserCreditBalance,
+} from "@/lib/billing/credits";
 import {
   SANDBOX_TIMEOUT_MS,
   commitCheckpoint,
@@ -213,12 +217,20 @@ async function generateWithFailover(params: {
             : undefined,
       });
 
+      const inputChars =
+        params.system.length +
+        params.messages.reduce((sum, m) => sum + m.content.length, 0);
+      const usage = extractTokenUsage(res, {
+        inputChars,
+        outputChars: res.text.length,
+      });
+
       return {
         text: res.text,
         finishReason: String(res.finishReason ?? "stop"),
         resolved: candidate,
-        inputTokens: res.totalUsage?.inputTokens ?? 0,
-        outputTokens: res.totalUsage?.outputTokens ?? 0,
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
       };
     } catch (err) {
       lastError = extractErrorMessage(err);
@@ -293,7 +305,7 @@ export async function POST(request: Request) {
         projectId
       );
 
-    if (supabase && isUuid) {
+    if (supabase) {
       const {
         data: { user },
       } = await supabase.auth.getUser();
@@ -313,21 +325,23 @@ export async function POST(request: Request) {
           );
         }
 
-        const { data: proj } = await supabase
-          .from("projects")
-          .select("snapshot_key")
-          .eq("id", projectId)
-          .eq("user_id", user.id)
-          .single();
-        existingSnapshotKey = proj?.snapshot_key ?? null;
+        if (isUuid) {
+          const { data: proj } = await supabase
+            .from("projects")
+            .select("snapshot_key")
+            .eq("id", projectId)
+            .eq("user_id", user.id)
+            .single();
+          existingSnapshotKey = proj?.snapshot_key ?? null;
 
-        if (latestUserMessage) {
-          await supabase.from("messages").insert({
-            project_id: projectId,
-            user_id: user.id,
-            role: "user",
-            content: latestUserMessage.content,
-          });
+          if (latestUserMessage) {
+            await supabase.from("messages").insert({
+              project_id: projectId,
+              user_id: user.id,
+              role: "user",
+              content: latestUserMessage.content,
+            });
+          }
         }
       }
     }
@@ -339,6 +353,7 @@ export async function POST(request: Request) {
         const toolTrace: AgentToolStep[] = [];
         let totalInputTokens = 0;
         let totalOutputTokens = 0;
+        let creditsAlreadyDeducted = false;
         let activeResolved: ResolvedModel = resolved;
 
         function emitStep(step: AgentToolStep) {
@@ -371,10 +386,28 @@ export async function POST(request: Request) {
                 );
               },
             });
+            let planCredits: { creditsUsed: number; remainingBalance: number | null } | null = null;
+            if (authedUserId) {
+              planCredits = await deductCredits({
+                userId: authedUserId,
+                projectId: isUuid ? projectId : null,
+                provider: planRes.resolved.provider,
+                model: planRes.resolved.modelId,
+                inputTokens: planRes.inputTokens,
+                outputTokens: planRes.outputTokens,
+              });
+            }
             controller.enqueue(
               ndjsonLine({ type: "text-delta", text: planRes.text })
             );
-            controller.enqueue(ndjsonLine({ type: "done", filesChanged: false }));
+            controller.enqueue(
+              ndjsonLine({
+                type: "done",
+                filesChanged: false,
+                creditsUsed: planCredits?.creditsUsed ?? 0,
+                remainingCredits: planCredits?.remainingBalance ?? null,
+              })
+            );
             controller.close();
             return;
           }
@@ -750,6 +783,23 @@ Do NOT rewrite files that are already complete. Output ONLY the remaining/missin
             ndjsonLine({ type: "text-delta", text: assistantReply })
           );
 
+          let creditsUsed = 0;
+          let remainingCredits: number | null = null;
+
+          if (authedUserId && (totalInputTokens > 0 || totalOutputTokens > 0)) {
+            const creditRes = await deductCredits({
+              userId: authedUserId,
+              projectId: isUuid ? projectId : null,
+              provider: activeResolved.provider,
+              model: activeResolved.modelId,
+              inputTokens: totalInputTokens,
+              outputTokens: totalOutputTokens,
+            });
+            creditsUsed = creditRes.creditsUsed;
+            remainingCredits = creditRes.remainingBalance;
+            creditsAlreadyDeducted = true;
+          }
+
           if (supabase && authedUserId && isUuid) {
             await supabase.from("messages").insert({
               project_id: projectId,
@@ -760,15 +810,6 @@ Do NOT rewrite files that are already complete. Output ONLY the remaining/missin
               model_used: activeResolved.modelId,
               tool_calls_json: toolTrace,
               git_commit: commitHash,
-            });
-
-            await deductCredits({
-              userId: authedUserId,
-              projectId,
-              provider: activeResolved.provider,
-              model: activeResolved.modelId,
-              inputTokens: totalInputTokens,
-              outputTokens: totalOutputTokens,
             });
 
             await supabase
@@ -792,10 +833,27 @@ Do NOT rewrite files that are already complete. Output ONLY the remaining/missin
               history,
               commitHash,
               snapshotSaved,
+              creditsUsed,
+              remainingCredits,
             })
           );
           controller.close();
         } catch (err) {
+          // Still record partial token burn if tokens were spent before an error/timeout
+          if (
+            !creditsAlreadyDeducted &&
+            authedUserId &&
+            (totalInputTokens > 0 || totalOutputTokens > 0)
+          ) {
+            await deductCredits({
+              userId: authedUserId,
+              projectId: isUuid ? projectId : null,
+              provider: activeResolved.provider,
+              model: activeResolved.modelId,
+              inputTokens: totalInputTokens,
+              outputTokens: totalOutputTokens,
+            }).catch(() => {});
+          }
           const message = extractErrorMessage(err);
           console.error("Agent stream error:", message);
           controller.enqueue(ndjsonLine({ type: "error", message }));

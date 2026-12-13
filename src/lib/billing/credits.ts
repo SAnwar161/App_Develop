@@ -11,6 +11,49 @@ export function calculateCreditsFromTokens(
   return Math.max(1, Math.ceil(total / 250));
 }
 
+/**
+ * Safely extracts input/output token counts from AI SDK v6 generateText/generateObject results,
+ * falling back to ~4 chars/token estimation if a provider omits usage metadata.
+ */
+export function extractTokenUsage(
+  result: {
+    totalUsage?: { inputTokens?: number; outputTokens?: number };
+    usage?: {
+      inputTokens?: number;
+      outputTokens?: number;
+      promptTokens?: number;
+      completionTokens?: number;
+    };
+  },
+  fallbackChars?: { inputChars: number; outputChars: number }
+): { inputTokens: number; outputTokens: number } {
+  let inputTokens =
+    result.totalUsage?.inputTokens ??
+    result.usage?.inputTokens ??
+    result.usage?.promptTokens ??
+    0;
+  let outputTokens =
+    result.totalUsage?.outputTokens ??
+    result.usage?.outputTokens ??
+    result.usage?.completionTokens ??
+    0;
+
+  if (!Number.isFinite(inputTokens) || inputTokens < 0) inputTokens = 0;
+  if (!Number.isFinite(outputTokens) || outputTokens < 0) outputTokens = 0;
+
+  if (inputTokens === 0 && fallbackChars && fallbackChars.inputChars > 0) {
+    inputTokens = Math.max(1, Math.ceil(fallbackChars.inputChars / 4));
+  }
+  if (outputTokens === 0 && fallbackChars && fallbackChars.outputChars > 0) {
+    outputTokens = Math.max(1, Math.ceil(fallbackChars.outputChars / 4));
+  }
+
+  return {
+    inputTokens: Math.round(inputTokens),
+    outputTokens: Math.round(outputTokens),
+  };
+}
+
 export async function getUserCreditBalance(userId: string): Promise<{
   creditBalance: number;
   plan: string;
@@ -26,7 +69,8 @@ export async function getUserCreditBalance(userId: string): Promise<{
 
   if (!data) return null;
   return {
-    creditBalance: typeof data.credit_balance === "number" ? data.credit_balance : 0,
+    creditBalance:
+      typeof data.credit_balance === "number" ? data.credit_balance : 0,
     plan: data.plan ?? "free",
   };
 }
@@ -50,18 +94,27 @@ export async function deductCredits(params: {
 
   const admin = createAdminSupabaseClient();
   if (!admin) {
+    console.warn("deductCredits skipped: Supabase admin client unavailable.");
     return { creditsUsed, remainingBalance: null };
   }
+
+  const safeProjectId =
+    params.projectId &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      params.projectId
+    )
+      ? params.projectId
+      : null;
 
   const { data: rpcBalance, error: rpcError } = await admin.rpc(
     "deduct_user_credits",
     {
       p_user_id: params.userId,
-      p_project_id: params.projectId,
+      p_project_id: safeProjectId,
       p_provider: params.provider,
       p_model: params.model,
-      p_input_tokens: params.inputTokens,
-      p_output_tokens: params.outputTokens,
+      p_input_tokens: Math.max(0, Math.round(params.inputTokens)),
+      p_output_tokens: Math.max(0, Math.round(params.outputTokens)),
       p_credits: creditsUsed,
     }
   );
@@ -74,7 +127,7 @@ export async function deductCredits(params: {
   const current = await getUserCreditBalance(params.userId);
   const nextBalance = Math.max(0, (current?.creditBalance ?? 0) - creditsUsed);
 
-  await admin
+  const { error: updateErr } = await admin
     .from("profiles")
     .update({
       credit_balance: nextBalance,
@@ -82,15 +135,23 @@ export async function deductCredits(params: {
     })
     .eq("id", params.userId);
 
-  await admin.from("credit_ledger").insert({
+  if (updateErr) {
+    console.error("deductCredits profile update failed:", updateErr.message);
+  }
+
+  const { error: insertErr } = await admin.from("credit_ledger").insert({
     user_id: params.userId,
-    project_id: params.projectId,
+    project_id: safeProjectId,
     provider: params.provider,
     model: params.model,
-    input_tokens: params.inputTokens,
-    output_tokens: params.outputTokens,
+    input_tokens: Math.max(0, Math.round(params.inputTokens)),
+    output_tokens: Math.max(0, Math.round(params.outputTokens)),
     credits_delta: -creditsUsed,
   });
+
+  if (insertErr) {
+    console.error("deductCredits ledger insert failed:", insertErr.message);
+  }
 
   return { creditsUsed, remainingBalance: nextBalance };
 }

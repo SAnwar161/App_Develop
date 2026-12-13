@@ -2,7 +2,13 @@ import { generateText } from "ai";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getFallbackModels, resolveModel } from "@/lib/ai/models";
+import {
+  deductCredits,
+  extractTokenUsage,
+  getUserCreditBalance,
+} from "@/lib/billing/credits";
 import { verifyProjectProxyToken } from "@/lib/runtime/ai-proxy";
+import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 
 export const maxDuration = 60;
 
@@ -90,6 +96,33 @@ export async function POST(request: Request) {
       );
     }
 
+    // Look up project owner so generated AI Agent apps deduct from the owner's credits
+    let ownerUserId: string | null = null;
+    if (
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        projectId
+      )
+    ) {
+      const admin = createAdminSupabaseClient();
+      if (admin) {
+        const { data: proj } = await admin
+          .from("projects")
+          .select("user_id")
+          .eq("id", projectId)
+          .single();
+        if (typeof proj?.user_id === "string" && proj.user_id) {
+          ownerUserId = proj.user_id;
+          const balance = await getUserCreditBalance(proj.user_id);
+          if (balance && balance.creditBalance <= 0) {
+            return NextResponse.json(
+              { error: "Project owner has 0 credits remaining." },
+              { status: 402, headers: CORS_HEADERS }
+            );
+          }
+        }
+      }
+    }
+
     const primary = resolveModel("auto", "interview");
     if (!primary) {
       return NextResponse.json(
@@ -119,13 +152,33 @@ export async function POST(request: Request) {
               maxOutputTokens: maxOutputTokens ?? 1024,
             });
 
+        const inputChars =
+          (system?.length ?? 0) +
+          (prompt?.length ?? 0) +
+          (messages?.reduce((s, m) => s + m.content.length, 0) ?? 0);
+        const tokenUsage = extractTokenUsage(result, {
+          inputChars,
+          outputChars: result.text.length,
+        });
+
+        if (ownerUserId) {
+          await deductCredits({
+            userId: ownerUserId,
+            projectId,
+            provider: candidate.provider,
+            model: candidate.modelId,
+            inputTokens: tokenUsage.inputTokens,
+            outputTokens: tokenUsage.outputTokens,
+          });
+        }
+
         return NextResponse.json(
           {
             ok: true,
             text: result.text,
             provider: candidate.provider,
             model: candidate.modelId,
-            usage: result.usage,
+            usage: tokenUsage,
           },
           { headers: CORS_HEADERS }
         );

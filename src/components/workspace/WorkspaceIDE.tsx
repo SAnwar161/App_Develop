@@ -1084,6 +1084,18 @@ export function WorkspaceIDE({
                 fetchSandboxFile(activeId, target);
               }
             }
+            if (
+              typeof event.creditsUsed === "number" &&
+              event.creditsUsed > 0
+            ) {
+              const rem =
+                typeof event.remainingCredits === "number"
+                  ? ` (${event.remainingCredits.toLocaleString()} left)`
+                  : "";
+              appendLog(
+                `Credits used: -${event.creditsUsed} credits${rem}`
+              );
+            }
             if (event.filesChanged) {
               setIframeKey((k) => k + 1);
               appendLog(

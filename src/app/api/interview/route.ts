@@ -4,6 +4,12 @@ import { z } from "zod";
 import { resolveModel } from "@/lib/ai/models";
 import { INTERVIEW_SYSTEM_PROMPT } from "@/lib/ai/prompts";
 import { getAppTypePreset } from "@/lib/app-types";
+import {
+  deductCredits,
+  extractTokenUsage,
+  getUserCreditBalance,
+} from "@/lib/billing/credits";
+import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type { InterviewQuestion, ModelChoice } from "@/lib/types";
 
 const requestSchema = z.object({
@@ -110,19 +116,64 @@ export async function POST(request: Request) {
     }
 
     try {
-      const { object } = await generateObject({
+      const systemPrompt = `${INTERVIEW_SYSTEM_PROMPT}\n\nTarget Project Type: ${preset.label} (${preset.tagline}). ${preset.interviewGuidance}`;
+      const userPrompt = `User ${preset.label} idea: "${prompt}"`;
+
+      const supabase = await createServerSupabaseClient();
+      let authedUserId: string | null = null;
+      if (supabase) {
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        if (user) {
+          authedUserId = user.id;
+          const balance = await getUserCreditBalance(user.id);
+          if (balance && balance.creditBalance <= 0) {
+            const fallback = buildFallbackQuestions(prompt);
+            return NextResponse.json({
+              ...fallback,
+              mode: "fallback",
+              providerUsed: "fallback",
+              modelUsed: "out-of-credits",
+            });
+          }
+        }
+      }
+
+      const result = await generateObject({
         model: resolved.model,
         schema: interviewResponseSchema,
-        system: `${INTERVIEW_SYSTEM_PROMPT}\n\nTarget Project Type: ${preset.label} (${preset.tagline}). ${preset.interviewGuidance}`,
-        prompt: `User ${preset.label} idea: "${prompt}"`,
+        system: systemPrompt,
+        prompt: userPrompt,
         abortSignal: AbortSignal.timeout(15_000),
       });
 
+      let creditsUsed = 0;
+      let remainingCredits: number | null = null;
+      if (authedUserId) {
+        const usage = extractTokenUsage(result, {
+          inputChars: systemPrompt.length + userPrompt.length,
+          outputChars: JSON.stringify(result.object).length,
+        });
+        const deducted = await deductCredits({
+          userId: authedUserId,
+          projectId: null,
+          provider: resolved.provider,
+          model: resolved.modelId,
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+        });
+        creditsUsed = deducted.creditsUsed;
+        remainingCredits = deducted.remainingBalance;
+      }
+
       return NextResponse.json({
-        ...object,
+        ...result.object,
         mode: "live",
         providerUsed: resolved.provider,
         modelUsed: resolved.modelId,
+        creditsUsed,
+        remainingCredits,
       });
     } catch (modelErr) {
       console.error("Interview model error, falling back to quick questions:", modelErr);
