@@ -31,13 +31,31 @@ const TYPE_ICONS: Record<AppBuildType, typeof Globe> = {
   "landing-page": LayoutTemplate,
 };
 
-export function PromptLauncher() {
+interface PromptLauncherProps {
+  prompt?: string;
+  onPromptChange?: (value: string) => void;
+  appType?: AppBuildType;
+  onAppTypeChange?: (type: AppBuildType) => void;
+}
+
+export function PromptLauncher({
+  prompt: controlledPrompt,
+  onPromptChange,
+  appType: controlledAppType,
+  onAppTypeChange,
+}: PromptLauncherProps = {}) {
   const router = useRouter();
-  const [prompt, setPrompt] = useState("");
-  const [appType, setAppType] = useState<AppBuildType>("web-app");
+  const [internalPrompt, setInternalPrompt] = useState("");
+  const [internalAppType, setInternalAppType] =
+    useState<AppBuildType>("web-app");
   const [modelChoice, setModelChoice] = useState<ModelChoice>("auto");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const prompt = controlledPrompt ?? internalPrompt;
+  const setPrompt = onPromptChange ?? setInternalPrompt;
+  const appType = controlledAppType ?? internalAppType;
+  const setAppType = onAppTypeChange ?? setInternalAppType;
 
   const activePreset = getAppTypePreset(appType);
 
@@ -165,7 +183,7 @@ export function PromptLauncher() {
           </button>
         </div>
 
-        {/* Build Type Suggestion Pills (placed directly below Auto / Router / Build App row) */}
+        {/* Build Type Suggestion Pills (below Auto / Router / Build App row) */}
         <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-border/50 pt-3">
           <span className="mr-1 text-[11px] font-medium text-slate-500">
             Build as:
@@ -197,7 +215,7 @@ export function PromptLauncher() {
         <p className="mt-2 text-center text-xs text-rose-400">{error}</p>
       )}
 
-      {/* Tailored Example Prompts for the Selected Build Type */}
+      {/* Quick Example Prompts for the Selected Build Type */}
       <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
         {activePreset.examples.map((example) => (
           <button
