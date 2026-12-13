@@ -39,6 +39,7 @@ import { MODEL_OPTIONS } from "@/lib/ai/models";
 import { getAppTypePreset, type AppBuildType } from "@/lib/app-types";
 import { compressImageFile } from "@/lib/image-utils";
 import { STARTER_WORKSPACE_FILES } from "@/lib/starter-files";
+import { QrPreviewPopover } from "@/components/workspace/QrPreviewPopover";
 import type {
   AgentToolStep,
   ChatMessage,
@@ -1934,6 +1935,16 @@ Please write the Prisma schema (if needed), push it to SQLite, create working AP
                     </button>
                   </>
                 )}
+
+                <div className="mx-1 h-4 w-px bg-border" />
+
+                <QrPreviewPopover
+                  previewUrl={previewUrl}
+                  deployUrl={deployUrl}
+                  highlight={
+                    initialAppType === "mobile-app" || viewport === "mobile"
+                  }
+                />
 
                 <div className="mx-1 h-4 w-px bg-border" />
 

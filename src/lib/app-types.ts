@@ -149,7 +149,8 @@ export const APP_TYPE_PRESETS: AppTypePreset[] = [
       "Focus on thumb-friendly daily actions, bottom tab screens (3–4 tabs), and mobile tracking metrics.",
     builderGuidance: `Build a true MOBILE-FIRST progressive web app layout:
 - Center the app inside a sleek mobile frame (\`mx-auto max-w-md min-h-screen flex flex-col\`) with a sticky compact top header and a fixed bottom tab navigation bar (3–4 tabs with Lucide icons like Home, Log/Add, Stats, Settings).
-- Use large touch targets (min 44px height), rounded-2xl mobile cards, bottom-sheet style add modals, and horizontal category pills.`,
+- Use large touch targets (min 44px height), rounded-2xl mobile cards, bottom-sheet style add modals, and horizontal category pills.
+- Include \`public/manifest.json\` (name, short_name, display: "standalone", theme_color, background_color) and link it in \`src/app/layout.tsx\` metadata (\`manifest: "/manifest.json"\`) so users can install the app to their phone home screen.`,
   },
   {
     id: "ai-agent",
