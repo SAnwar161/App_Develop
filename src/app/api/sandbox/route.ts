@@ -17,6 +17,7 @@ import {
   writeAppFile,
 } from "@/lib/sandbox/e2b";
 import { saveProjectSnapshot } from "@/lib/sandbox/snapshot";
+import { getProjectEnvMap, syncEnvVarsToSandbox } from "@/lib/env/project-env";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
 export const maxDuration = 300;
@@ -136,6 +137,18 @@ export async function POST(request: Request) {
         input.sandboxId,
         resolvedSnapshotKey
       );
+
+      // Sync any saved per-app environment variables into the booted sandbox
+      try {
+        const envMap = await getProjectEnvMap(input.projectId);
+        if (Object.keys(envMap).length > 0) {
+          await syncEnvVarsToSandbox(session.sandbox, envMap, {
+            restartServer: true,
+          });
+        }
+      } catch (envErr) {
+        console.warn("Non-fatal env sync on boot failed:", envErr);
+      }
 
       if (supabase && userId && isUuid) {
         await supabase

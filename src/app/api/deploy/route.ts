@@ -12,6 +12,7 @@ import {
   isVercelConfigured,
 } from "@/lib/deploy/vercel";
 import { connectExistingSandbox, isE2BConfigured } from "@/lib/sandbox/e2b";
+import { getProjectEnvMap } from "@/lib/env/project-env";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
 export const maxDuration = 120;
@@ -114,7 +115,8 @@ export async function POST(request: Request) {
         .eq("id", authedUserId);
     }
 
-    // 4. Upload files (auto-switching Prisma sqlite -> postgresql if Postgres URL provided) & deploy
+    // 4. Load per-app env vars, upload files (auto-switching Prisma sqlite -> postgresql if Postgres URL provided) & deploy
+    const projectEnvVars = await getProjectEnvMap(projectId);
     const files = await collectSandboxFilesForVercel(session.sandbox, {
       convertPrismaToPostgres: usePostgres,
     });
@@ -125,6 +127,7 @@ export async function POST(request: Request) {
       appName,
       files,
       databaseUrl: resolvedDbUrl || undefined,
+      envVars: projectEnvVars,
     });
 
     if (supabase && authedUserId && UUID_REGEX.test(projectId)) {
@@ -150,6 +153,7 @@ export async function POST(request: Request) {
       readyState: deployment.readyState,
       inspectorUrl: deployment.inspectorUrl,
       fileCount: files.length,
+      envVarCount: Object.keys(projectEnvVars).length,
       prodDatabase: usePostgres ? "postgresql" : "ephemeral-sqlite",
     });
   } catch (error) {

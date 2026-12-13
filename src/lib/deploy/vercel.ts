@@ -231,12 +231,18 @@ export async function deployAppToUserProject(params: {
   appName: string;
   files: VercelFilePayload[];
   databaseUrl?: string;
+  envVars?: Record<string, string>;
 }): Promise<VercelDeploymentRef> {
   const dbUrl = params.databaseUrl?.trim() || "file:/tmp/dev.db";
   const usePostgres = isPostgresUrl(dbUrl);
   const buildCommand = usePostgres
     ? "npx prisma db push --accept-data-loss && npx prisma generate && next build"
     : "npx prisma generate && next build";
+
+  const mergedEnv: Record<string, string> = {
+    ...(params.envVars ?? {}),
+    DATABASE_URL: dbUrl,
+  };
 
   const { data } = await vercelRequest<{
     id: string;
@@ -260,13 +266,9 @@ export async function deployAppToUserProject(params: {
         appforgeAppName: params.appName.slice(0, 80),
         appforgeProdDb: usePostgres ? "postgres" : "ephemeral-sqlite",
       },
-      env: {
-        DATABASE_URL: dbUrl,
-      },
+      env: mergedEnv,
       build: {
-        env: {
-          DATABASE_URL: dbUrl,
-        },
+        env: mergedEnv,
       },
     }),
   });

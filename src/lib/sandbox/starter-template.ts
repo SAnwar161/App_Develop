@@ -44,6 +44,8 @@ export const SANDBOX_STARTER_FILES: StarterFile[] = [
     path: ".gitignore",
     content: `node_modules/
 .next/
+.env
+.env*.local
 prisma/*.db-journal
 .DS_Store
 `,

@@ -19,6 +19,7 @@ import {
   Globe,
   History,
   ImagePlus,
+  KeyRound,
   Loader2,
   Monitor,
   RefreshCw,
@@ -39,6 +40,7 @@ import { MODEL_OPTIONS } from "@/lib/ai/models";
 import { getAppTypePreset, type AppBuildType } from "@/lib/app-types";
 import { compressImageFile } from "@/lib/image-utils";
 import { STARTER_WORKSPACE_FILES } from "@/lib/starter-files";
+import { EnvVarsModal } from "@/components/workspace/EnvVarsModal";
 import { QrPreviewPopover } from "@/components/workspace/QrPreviewPopover";
 import type {
   AgentToolStep,
@@ -130,6 +132,8 @@ export function WorkspaceIDE({
     Boolean(initialSnapshotKey)
   );
   const [exportingZip, setExportingZip] = useState(false);
+  const [showEnvModal, setShowEnvModal] = useState(false);
+  const [envVarCount, setEnvVarCount] = useState(0);
 
   // Phase 4: 1-Vercel-Project-per-User deployment state
   const [showDeployMenu, setShowDeployMenu] = useState(false);
@@ -197,6 +201,17 @@ export function WorkspaceIDE({
     setToast(text);
     setTimeout(() => setToast(null), 3500);
   }, []);
+
+  const handleEnvSynced = useCallback(
+    ({ count, restartedServer }: { count: number; restartedServer: boolean }) => {
+      setEnvVarCount(count);
+      if (restartedServer) {
+        setIframeKey((k) => k + 1);
+        showToast("Env vars synced to sandbox & preview reloaded");
+      }
+    },
+    [showToast]
+  );
 
   const appendLog = useCallback((line: string) => {
     setLogs((prev) => [...prev, `[${new Date().toLocaleTimeString()}] ${line}`]);
@@ -1222,6 +1237,22 @@ Please write the Prisma schema (if needed), push it to SQLite, create working AP
               </div>
             )}
           </div>
+
+          {/* Per-App Secrets / Env Vars */}
+          <button
+            type="button"
+            onClick={() => setShowEnvModal(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-slate-300 transition hover:border-slate-500 hover:text-white"
+            title="Manage per-app environment variables & API keys (synced to E2B .env & Vercel)"
+          >
+            <KeyRound className="h-3.5 w-3.5 text-amber-400" />
+            <span className="hidden sm:inline">Secrets</span>
+            {envVarCount > 0 && (
+              <span className="rounded-full bg-indigo-500/25 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-indigo-200">
+                {envVarCount}
+              </span>
+            )}
+          </button>
 
           {/* Export ZIP */}
           <button
@@ -2420,6 +2451,15 @@ Please write the Prisma schema (if needed), push it to SQLite, create working AP
           </div>
         </section>
       </div>
+
+      {/* Per-App Secrets / Environment Variables Modal */}
+      <EnvVarsModal
+        open={showEnvModal}
+        onClose={() => setShowEnvModal(false)}
+        projectId={projectId}
+        sandboxId={sandboxId}
+        onSynced={handleEnvSynced}
+      />
 
       {/* Toast Notification */}
       {toast && (
