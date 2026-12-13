@@ -1,11 +1,14 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { isNeonConfigured, provisionNeonDatabase } from "@/lib/deploy/neon";
 import {
+  assignCustomSubdomainAlias,
   collectSandboxFilesForVercel,
   deleteSingleAppDeployment,
   deployAppToUserProject,
   ensureUserVercelProject,
   getVercelDeploymentStatus,
+  isPostgresUrl,
   isVercelConfigured,
 } from "@/lib/deploy/vercel";
 import { connectExistingSandbox, isE2BConfigured } from "@/lib/sandbox/e2b";
@@ -31,13 +34,13 @@ const deployDeleteSchema = z.object({
 export async function POST(request: Request) {
   if (!isVercelConfigured()) {
     return NextResponse.json(
-      { error: "VERCEL_API_TOKEN is not configured in .env.local." },
+      { error: "VERCEL_API_TOKEN is not configured in environment variables." },
       { status: 400 }
     );
   }
   if (!isE2BConfigured()) {
     return NextResponse.json(
-      { error: "E2B_API_KEY is not configured in .env.local." },
+      { error: "E2B_API_KEY is not configured in environment variables." },
       { status: 400 }
     );
   }
@@ -52,9 +55,10 @@ export async function POST(request: Request) {
       );
     }
 
-    const { projectId, sandboxId, appName, databaseUrl } = parsed.data;
+    const { projectId, sandboxId, appName } = parsed.data;
+    let resolvedDbUrl = parsed.data.databaseUrl?.trim() || "";
 
-    // 1. Connect to live E2B sandbox & collect app source files
+    // 1. Connect to live E2B sandbox
     const session = await connectExistingSandbox(sandboxId);
     if (!session) {
       return NextResponse.json(
@@ -63,7 +67,17 @@ export async function POST(request: Request) {
       );
     }
 
-    // 2. Resolve user's single Vercel Project (from Supabase profile if signed in, else local-dev fallback)
+    // 2. Auto-provision a persistent Neon Postgres branch if configured and user didn't supply a custom DB URL
+    if (!resolvedDbUrl && isNeonConfigured()) {
+      const neonUri = await provisionNeonDatabase(projectId);
+      if (neonUri) {
+        resolvedDbUrl = neonUri;
+      }
+    }
+
+    const usePostgres = isPostgresUrl(resolvedDbUrl);
+
+    // 3. Resolve user's single Vercel Project
     const supabase = await createServerSupabaseClient();
     let authedUserId: string | null = null;
     let existingVercelProjectId: string | null = null;
@@ -89,7 +103,6 @@ export async function POST(request: Request) {
       existingVercelProjectId
     );
 
-    // Save the user's single Vercel Project ID onto their Supabase profile
     if (supabase && authedUserId) {
       await supabase
         .from("profiles")
@@ -101,24 +114,26 @@ export async function POST(request: Request) {
         .eq("id", authedUserId);
     }
 
-    // 3. Upload files & trigger standalone deployment under that user's single Vercel Project
-    const files = await collectSandboxFilesForVercel(session.sandbox);
+    // 4. Upload files (auto-switching Prisma sqlite -> postgresql if Postgres URL provided) & deploy
+    const files = await collectSandboxFilesForVercel(session.sandbox, {
+      convertPrismaToPostgres: usePostgres,
+    });
     const deployment = await deployAppToUserProject({
       vercelProjectId: userProject.projectId,
       vercelProjectName: userProject.projectName,
       appId: projectId,
       appName,
       files,
-      databaseUrl,
+      databaseUrl: resolvedDbUrl || undefined,
     });
 
-    // Save deployment metadata on the specific app row in Supabase
     if (supabase && authedUserId && UUID_REGEX.test(projectId)) {
       await supabase
         .from("projects")
         .update({
           vercel_deployment_id: deployment.deploymentId,
           deploy_url: deployment.deployUrl,
+          has_prod_db: usePostgres,
           status: deployment.readyState === "READY" ? "deployed" : "building",
           updated_at: new Date().toISOString(),
         })
@@ -135,6 +150,7 @@ export async function POST(request: Request) {
       readyState: deployment.readyState,
       inspectorUrl: deployment.inspectorUrl,
       fileCount: files.length,
+      prodDatabase: usePostgres ? "postgresql" : "ephemeral-sqlite",
     });
   } catch (error) {
     console.error("Deploy POST error:", error);
@@ -169,6 +185,8 @@ export async function GET(request: Request) {
 
   try {
     const status = await getVercelDeploymentStatus(deploymentId);
+    let finalUrl = status.deployUrl;
+    let aliasUrl: string | null = null;
 
     if (
       projectId &&
@@ -180,11 +198,39 @@ export async function GET(request: Request) {
         const {
           data: { user },
         } = await supabase.auth.getUser();
+
         if (user) {
+          if (status.readyState === "READY" && process.env.VERCEL_ROOT_DOMAIN) {
+            const [{ data: profile }, { data: proj }] = await Promise.all([
+              supabase
+                .from("profiles")
+                .select("vercel_project_id")
+                .eq("id", user.id)
+                .single(),
+              supabase
+                .from("projects")
+                .select("name")
+                .eq("id", projectId)
+                .eq("user_id", user.id)
+                .single(),
+            ]);
+
+            if (profile?.vercel_project_id && proj?.name) {
+              aliasUrl = await assignCustomSubdomainAlias({
+                vercelProjectId: profile.vercel_project_id,
+                deploymentId,
+                appName: proj.name,
+                appId: projectId,
+              });
+              if (aliasUrl) finalUrl = aliasUrl;
+            }
+          }
+
           await supabase
             .from("projects")
             .update({
-              deploy_url: status.deployUrl,
+              deploy_url: finalUrl,
+              deploy_alias: aliasUrl ?? undefined,
               status: status.readyState === "READY" ? "deployed" : "error",
               updated_at: new Date().toISOString(),
             })
@@ -194,7 +240,11 @@ export async function GET(request: Request) {
       }
     }
 
-    return NextResponse.json(status);
+    return NextResponse.json({
+      ...status,
+      deployUrl: finalUrl,
+      aliasUrl,
+    });
   } catch (error) {
     console.error("Deploy GET status error:", error);
     return NextResponse.json(
@@ -241,6 +291,7 @@ export async function DELETE(request: Request) {
             .from("projects")
             .update({
               vercel_deployment_id: null,
+              deploy_alias: null,
               deploy_url: null,
               status: "ready",
               updated_at: new Date().toISOString(),

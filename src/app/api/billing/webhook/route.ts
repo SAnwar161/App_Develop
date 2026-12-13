@@ -1,0 +1,98 @@
+import crypto from "node:crypto";
+import { NextResponse } from "next/server";
+import {
+  PRO_MONTHLY_CREDITS,
+  upgradeUserToPro,
+} from "@/lib/billing/credits";
+import { createAdminSupabaseClient } from "@/lib/supabase/admin";
+
+function verifyStripeSignature(
+  payload: string,
+  sigHeader: string,
+  secret: string
+): boolean {
+  const parts = sigHeader.split(",").reduce<Record<string, string>>((acc, item) => {
+    const [k, v] = item.split("=");
+    if (k && v) acc[k.trim()] = v.trim();
+    return acc;
+  }, {});
+
+  const timestamp = parts["t"];
+  const signature = parts["v1"];
+  if (!timestamp || !signature) return false;
+
+  const expected = crypto
+    .createHmac("sha256", secret)
+    .update(`${timestamp}.${payload}`, "utf8")
+    .digest("hex");
+
+  const sigBuf = Buffer.from(signature, "hex");
+  const expBuf = Buffer.from(expected, "hex");
+  if (sigBuf.length !== expBuf.length) return false;
+  return crypto.timingSafeEqual(sigBuf, expBuf);
+}
+
+export async function POST(request: Request) {
+  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
+  const rawBody = await request.text();
+
+  if (webhookSecret) {
+    const sigHeader = request.headers.get("stripe-signature") || "";
+    if (!verifyStripeSignature(rawBody, sigHeader, webhookSecret)) {
+      return NextResponse.json(
+        { error: "Invalid Stripe signature." },
+        { status: 400 }
+      );
+    }
+  }
+
+  let event: {
+    type?: string;
+    data?: {
+      object?: Record<string, unknown>;
+    };
+  };
+
+  try {
+    event = JSON.parse(rawBody);
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
+  }
+
+  const eventType = event.type;
+  const obj = event.data?.object ?? {};
+
+  if (eventType === "checkout.session.completed") {
+    const metadata = (obj.metadata as Record<string, string> | undefined) ?? {};
+    const userId =
+      metadata.userId || (typeof obj.client_reference_id === "string" ? obj.client_reference_id : null);
+
+    if (userId) {
+      await upgradeUserToPro({
+        userId,
+        stripeCustomerId: typeof obj.customer === "string" ? obj.customer : null,
+        stripeSubscriptionId:
+          typeof obj.subscription === "string" ? obj.subscription : null,
+        creditsToGrant: PRO_MONTHLY_CREDITS,
+      });
+    }
+  } else if (eventType === "customer.subscription.deleted") {
+    const customerId = typeof obj.customer === "string" ? obj.customer : null;
+    const admin = createAdminSupabaseClient();
+    if (admin && customerId) {
+      // Downgrade churned subscriber to free & schedule 7-day grace window before Vercel cleanup
+      const graceEnd = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+      await admin
+        .from("profiles")
+        .update({
+          plan: "free",
+          subscription_status: "canceled",
+          trial_ends_at: graceEnd,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("stripe_customer_id", customerId);
+    }
+  }
+
+  return NextResponse.json({ received: true });
+}

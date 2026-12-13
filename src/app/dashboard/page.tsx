@@ -83,10 +83,13 @@ export default async function DashboardPage() {
               </div>
             )}
 
-            <div className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-panel px-3 py-2 text-xs text-slate-300">
+            <Link
+              href="/billing"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-panel px-3 py-2 text-xs text-slate-300 transition hover:border-indigo-500/50 hover:text-white"
+            >
               <Coins className="h-4 w-4 text-amber-400" />
               <span>{creditBalance.toLocaleString()} credits</span>
-            </div>
+            </Link>
 
             <Link
               href="/"

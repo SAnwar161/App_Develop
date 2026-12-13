@@ -136,6 +136,8 @@ export function WorkspaceIDE({
     null
   );
   const [deployError, setDeployError] = useState<string | null>(null);
+  const [prodDatabaseUrl, setProdDatabaseUrl] = useState("");
+  const [outOfCredits, setOutOfCredits] = useState(false);
 
   // Right pane tabs & live code editor
   const [activeTab, setActiveTab] = useState<RightTab>("preview");
@@ -517,6 +519,7 @@ export function WorkspaceIDE({
           projectId,
           sandboxId,
           appName: projectName,
+          databaseUrl: prodDatabaseUrl.trim() || undefined,
         }),
       });
       const data = await res.json();
@@ -745,6 +748,9 @@ export function WorkspaceIDE({
 
       if (!res.ok || !res.body) {
         const errData = await res.json().catch(() => ({}));
+        if (res.status === 402 || errData.code === "OUT_OF_CREDITS") {
+          setOutOfCredits(true);
+        }
         throw new Error(errData.error || "Failed to start AI agent stream");
       }
 
@@ -1166,6 +1172,23 @@ Please write the Prisma schema (if needed), push it to SQLite, create working AP
                   </div>
                 )}
 
+                <div className="mt-3">
+                  <label className="mb-1 block text-[10px] font-medium uppercase tracking-wide text-slate-400">
+                    Production Postgres URL (optional)
+                  </label>
+                  <input
+                    type="password"
+                    value={prodDatabaseUrl}
+                    onChange={(e) => setProdDatabaseUrl(e.target.value)}
+                    placeholder="postgresql://user:pass@host/db"
+                    className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 font-mono text-[11px] text-slate-200 placeholder:text-slate-500 focus:border-accent focus:outline-none"
+                  />
+                  <p className="mt-1 text-[10px] text-slate-500">
+                    Paste a Neon/Supabase Postgres URI to auto-switch Prisma from
+                    SQLite to persistent PostgreSQL on deploy.
+                  </p>
+                </div>
+
                 {deployError && (
                   <div className="mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-[11px] text-rose-300">
                     {deployError}
@@ -1468,6 +1491,19 @@ Please write the Prisma schema (if needed), push it to SQLite, create working AP
             })}
             <div ref={chatEndRef} />
           </div>
+
+          {/* Out of Credits Banner */}
+          {outOfCredits && (
+            <div className="flex items-center justify-between gap-2 border-t border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+              <span>You&apos;ve used all build credits.</span>
+              <Link
+                href="/billing"
+                className="shrink-0 rounded-md bg-accent px-2.5 py-1 font-semibold text-white hover:bg-accent-hover"
+              >
+                Upgrade to Pro
+              </Link>
+            </div>
+          )}
 
           {/* Live Status Bar */}
           {agentStatus && (

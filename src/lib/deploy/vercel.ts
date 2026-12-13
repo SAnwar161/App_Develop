@@ -150,11 +150,19 @@ export async function ensureUserVercelProject(
   };
 }
 
+export function isPostgresUrl(url: string | undefined | null): boolean {
+  if (!url) return false;
+  return /^postgres(ql)?:\/\//i.test(url.trim());
+}
+
 /**
  * Reads all source files from /home/user/app inside E2B as base64 payloads for Vercel v13/deployments.
+ * When deploying with a persistent PostgreSQL DATABASE_URL, transparently switches
+ * prisma/schema.prisma from `provider = "sqlite"` to `provider = "postgresql"` in the upload bundle.
  */
 export async function collectSandboxFilesForVercel(
-  sandbox: Sandbox
+  sandbox: Sandbox,
+  options?: { convertPrismaToPostgres?: boolean }
 ): Promise<VercelFilePayload[]> {
   const pyScript = `
 import os, json, base64
@@ -196,6 +204,19 @@ print(json.dumps(files))
     throw new Error("No files found in sandbox to deploy.");
   }
 
+  if (options?.convertPrismaToPostgres) {
+    for (const f of parsed) {
+      if (f.file === "prisma/schema.prisma") {
+        const schemaText = Buffer.from(f.data, "base64").toString("utf8");
+        const pgSchema = schemaText.replace(
+          /provider\s*=\s*["']sqlite["']/i,
+          'provider = "postgresql"'
+        );
+        f.data = Buffer.from(pgSchema, "utf8").toString("base64");
+      }
+    }
+  }
+
   return parsed;
 }
 
@@ -212,6 +233,10 @@ export async function deployAppToUserProject(params: {
   databaseUrl?: string;
 }): Promise<VercelDeploymentRef> {
   const dbUrl = params.databaseUrl?.trim() || "file:/tmp/dev.db";
+  const usePostgres = isPostgresUrl(dbUrl);
+  const buildCommand = usePostgres
+    ? "npx prisma db push --accept-data-loss && npx prisma generate && next build"
+    : "npx prisma generate && next build";
 
   const { data } = await vercelRequest<{
     id: string;
@@ -227,12 +252,13 @@ export async function deployAppToUserProject(params: {
       files: params.files,
       projectSettings: {
         framework: "nextjs",
-        buildCommand: "npx prisma generate && next build",
+        buildCommand,
         installCommand: "npm install",
       },
       meta: {
         appforgeAppId: params.appId,
         appforgeAppName: params.appName.slice(0, 80),
+        appforgeProdDb: usePostgres ? "postgres" : "ephemeral-sqlite",
       },
       env: {
         DATABASE_URL: dbUrl,
@@ -255,6 +281,56 @@ export async function deployAppToUserProject(params: {
     readyState: data.readyState || data.status || "QUEUED",
     inspectorUrl: data.inspectorUrl,
   };
+}
+
+/**
+ * When VERCEL_ROOT_DOMAIN is configured (e.g. "apps.yourdomain.com"),
+ * binds a clean custom subdomain `<app-slug>-<shortId>.<rootDomain>` to the specific deployment.
+ */
+export async function assignCustomSubdomainAlias(params: {
+  vercelProjectId: string;
+  deploymentId: string;
+  appName: string;
+  appId: string;
+}): Promise<string | null> {
+  const rootDomain = process.env.VERCEL_ROOT_DOMAIN?.trim().replace(/^\.+/, "");
+  if (!rootDomain) return null;
+
+  const slug =
+    params.appName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 24) || "app";
+  const shortId = params.appId.replace(/[^a-z0-9]/gi, "").toLowerCase().slice(0, 6);
+  const aliasHost = `${slug}-${shortId}.${rootDomain}`;
+
+  // Ensure the subdomain is attached to the user's Vercel project (ignore if already added)
+  try {
+    await vercelRequest(
+      `/v10/projects/${encodeURIComponent(params.vercelProjectId)}/domains`,
+      {
+        method: "POST",
+        body: JSON.stringify({ name: aliasHost }),
+      }
+    );
+  } catch {
+    // Domain may already exist on the project
+  }
+
+  try {
+    await vercelRequest(
+      `/v2/deployments/${encodeURIComponent(params.deploymentId)}/aliases`,
+      {
+        method: "POST",
+        body: JSON.stringify({ alias: aliasHost }),
+      }
+    );
+    return `https://${aliasHost}`;
+  } catch (err) {
+    console.error("Subdomain alias bind failed:", err);
+    return null;
+  }
 }
 
 export async function getVercelDeploymentStatus(

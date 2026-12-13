@@ -15,6 +15,7 @@ import {
   BUILDER_SYSTEM_PROMPT,
   PLAN_ONLY_SYSTEM_PROMPT,
 } from "@/lib/ai/prompts";
+import { deductCredits, getUserCreditBalance } from "@/lib/billing/credits";
 import {
   SANDBOX_TIMEOUT_MS,
   commitCheckpoint,
@@ -232,6 +233,20 @@ export async function POST(request: Request) {
       } = await supabase.auth.getUser();
       if (user) {
         authedUserId = user.id;
+
+        // Enforce real credit balance before spending AI tokens
+        const balanceInfo = await getUserCreditBalance(user.id);
+        if (balanceInfo && balanceInfo.creditBalance <= 0) {
+          return NextResponse.json(
+            {
+              error:
+                "You have 0 build credits remaining. Upgrade to Pro on /billing to continue building.",
+              code: "OUT_OF_CREDITS",
+            },
+            { status: 402 }
+          );
+        }
+
         const { data: proj } = await supabase
           .from("projects")
           .select("snapshot_key")
@@ -669,9 +684,6 @@ Do NOT rewrite files that are already complete. Output ONLY the remaining/missin
           );
 
           if (supabase && authedUserId && isUuid) {
-            const totalTokens = totalInputTokens + totalOutputTokens;
-            const creditsUsed = Math.max(1, Math.ceil(totalTokens / 250));
-
             await supabase.from("messages").insert({
               project_id: projectId,
               user_id: authedUserId,
@@ -683,14 +695,13 @@ Do NOT rewrite files that are already complete. Output ONLY the remaining/missin
               git_commit: commitHash,
             });
 
-            await supabase.from("credit_ledger").insert({
-              user_id: authedUserId,
-              project_id: projectId,
+            await deductCredits({
+              userId: authedUserId,
+              projectId,
               provider: activeResolved.provider,
               model: activeResolved.modelId,
-              input_tokens: totalInputTokens,
-              output_tokens: totalOutputTokens,
-              credits_delta: -creditsUsed,
+              inputTokens: totalInputTokens,
+              outputTokens: totalOutputTokens,
             });
 
             await supabase
