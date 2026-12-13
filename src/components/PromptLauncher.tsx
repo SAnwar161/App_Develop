@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowUpRight,
@@ -8,11 +8,13 @@ import {
   Bot,
   Cpu,
   Globe,
+  ImagePlus,
   Layers,
   LayoutTemplate,
   Loader2,
   Smartphone,
   Sparkles,
+  X,
 } from "lucide-react";
 import { MODEL_OPTIONS } from "@/lib/ai/models";
 import {
@@ -20,6 +22,7 @@ import {
   getAppTypePreset,
   type AppBuildType,
 } from "@/lib/app-types";
+import { compressImageFile } from "@/lib/image-utils";
 import type { ModelChoice } from "@/lib/types";
 
 const TYPE_ICONS: Record<AppBuildType, typeof Globe> = {
@@ -45,10 +48,12 @@ export function PromptLauncher({
   onAppTypeChange,
 }: PromptLauncherProps = {}) {
   const router = useRouter();
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [internalPrompt, setInternalPrompt] = useState("");
   const [internalAppType, setInternalAppType] =
     useState<AppBuildType>("web-app");
   const [modelChoice, setModelChoice] = useState<ModelChoice>("auto");
+  const [attachedImages, setAttachedImages] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -59,12 +64,42 @@ export function PromptLauncher({
 
   const activePreset = getAppTypePreset(appType);
 
+  async function addImageFiles(files: FileList | File[]) {
+    setError(null);
+    const remaining = 2 - attachedImages.length;
+    if (remaining <= 0) {
+      setError("You can attach up to 2 reference screenshots.");
+      return;
+    }
+
+    const list = Array.from(files).slice(0, remaining);
+    const nextUrls: string[] = [];
+    for (const file of list) {
+      try {
+        const dataUrl = await compressImageFile(file);
+        nextUrls.push(dataUrl);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not process image.");
+      }
+    }
+    if (nextUrls.length > 0) {
+      setAttachedImages((prev) => [...prev, ...nextUrls].slice(0, 2));
+    }
+  }
+
   async function handleStart(e?: React.FormEvent) {
     if (e) e.preventDefault();
-    const trimmed = prompt.trim();
-    if (trimmed.length < 3) {
+    const rawTrimmed = prompt.trim();
+    const effectivePrompt =
+      rawTrimmed.length >= 3
+        ? rawTrimmed
+        : attachedImages.length > 0
+        ? `Recreate this attached UI design screenshot as a complete, interactive full-stack ${activePreset.label.toLowerCase()}.`
+        : "";
+
+    if (effectivePrompt.length < 3) {
       setError(
-        `Describe the ${activePreset.label.toLowerCase()} you want to build (at least a few words).`
+        `Describe the ${activePreset.label.toLowerCase()} you want to build or attach a UI screenshot.`
       );
       return;
     }
@@ -74,7 +109,7 @@ export function PromptLauncher({
 
     try {
       const name =
-        trimmed
+        effectivePrompt
           .split(/\s+/)
           .slice(0, 5)
           .join(" ")
@@ -85,7 +120,7 @@ export function PromptLauncher({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name,
-          initialPrompt: trimmed,
+          initialPrompt: effectivePrompt,
           appType,
         }),
       });
@@ -103,17 +138,23 @@ export function PromptLauncher({
           JSON.stringify({
             id: projectId,
             name: data.project.name,
-            initialPrompt: trimmed,
+            initialPrompt: effectivePrompt,
             modelChoice,
             appType,
           })
         );
+        if (attachedImages.length > 0) {
+          sessionStorage.setItem(
+            `project-images:${projectId}`,
+            JSON.stringify(attachedImages)
+          );
+        }
       } catch {
         // Ignore storage quota issues
       }
 
       const params = new URLSearchParams({
-        prompt: trimmed,
+        prompt: effectivePrompt,
         model: modelChoice,
         type: appType,
       });
@@ -133,19 +174,90 @@ export function PromptLauncher({
         <textarea
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
+          onPaste={(e) => {
+            const items = e.clipboardData?.items;
+            if (!items) return;
+            const imageFiles: File[] = [];
+            for (const item of Array.from(items)) {
+              if (item.type.startsWith("image/")) {
+                const file = item.getAsFile();
+                if (file) imageFiles.push(file);
+              }
+            }
+            if (imageFiles.length > 0) {
+              e.preventDefault();
+              addImageFiles(imageFiles);
+            }
+          }}
           onKeyDown={(e) => {
             if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
               handleStart();
             }
           }}
           rows={4}
-          placeholder={activePreset.placeholder}
+          placeholder={`${activePreset.placeholder} (or paste/upload a UI screenshot)`}
           className="w-full resize-none bg-transparent px-2 py-1.5 text-base text-slate-100 placeholder:text-slate-500 focus:outline-none"
         />
 
-        {/* Model Selector & Build App Row */}
+        {/* Attached Screenshot Thumbnails */}
+        {attachedImages.length > 0 && (
+          <div className="mb-2 flex flex-wrap items-center gap-2 px-2">
+            {attachedImages.map((imgUrl, idx) => (
+              <div
+                key={idx}
+                className="group relative h-16 w-24 overflow-hidden rounded-lg border border-indigo-500/40 bg-canvas"
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={imgUrl}
+                  alt={`Reference screenshot ${idx + 1}`}
+                  className="h-full w-full object-cover"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAttachedImages((prev) => prev.filter((_, i) => i !== idx))
+                  }
+                  className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/75 text-white hover:bg-rose-600"
+                  title="Remove screenshot"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+            <span className="text-[11px] text-indigo-300">
+              Vision enabled (Gemini)
+            </span>
+          </div>
+        )}
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files?.length) {
+              addImageFiles(e.target.files);
+              e.target.value = "";
+            }
+          }}
+        />
+
+        {/* Model Selector, Screenshot Upload & Build App Row */}
         <div className="mt-2 flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-3">
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-indigo-500/60 hover:text-white"
+              title="Attach a UI screenshot or Figma mockup (or Ctrl+V paste)"
+            >
+              <ImagePlus className="h-3.5 w-3.5 text-indigo-400" />
+              <span>Screenshot</span>
+            </button>
+
             <Cpu className="h-4 w-4 text-slate-400" />
             <select
               aria-label="Select AI Model"

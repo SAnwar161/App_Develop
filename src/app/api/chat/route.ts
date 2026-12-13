@@ -1,4 +1,4 @@
-import { generateText } from "ai";
+import { generateText, type ModelMessage } from "ai";
 import type { Sandbox } from "e2b";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -53,6 +53,7 @@ const chatSchema = z.object({
     .enum(["auto", "gemini-flash", "gemini-pro", "grok-fast", "grok-pro"])
     .default("auto"),
   task: z.enum(["interview", "scaffold", "edit", "debug"]).default("scaffold"),
+  images: z.array(z.string().startsWith("data:image/")).max(2).optional(),
   messages: z.array(
     z.object({
       role: z.enum(["user", "assistant", "system"]),
@@ -116,10 +117,49 @@ async function isStarterPageStillUnchanged(sandbox: Sandbox): Promise<boolean> {
   }
 }
 
+function buildModelMessages(
+  messages: Array<{ role: "user" | "assistant" | "system"; content: string }>,
+  images?: string[]
+): ModelMessage[] {
+  const sliced = messages.slice(-4).map((m) => ({
+    role: m.role,
+    content: truncate(m.content, 2500),
+  }));
+
+  if (!images || images.length === 0) {
+    return sliced;
+  }
+
+  // Attach reference screenshots to the latest user message for multimodal vision generation
+  const lastUserIdx = [...sliced]
+    .map((m) => m.role)
+    .lastIndexOf("user");
+
+  return sliced.map((m, idx): ModelMessage => {
+    if (idx === lastUserIdx && m.role === "user") {
+      return {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: `${m.content}\n\n[Attached Design/Screenshot Reference]: Carefully inspect the attached UI screenshot(s) and recreate their visual layout, color palette, card hierarchy, navigation structure, and interactive controls faithfully using Tailwind CSS and Lucide icons.`,
+          },
+          ...images.map((dataUrl) => ({
+            type: "image" as const,
+            image: dataUrl,
+          })),
+        ],
+      };
+    }
+    return m;
+  });
+}
+
 async function generateWithFailover(params: {
   primary: ResolvedModel;
   system: string;
   messages: Array<{ role: "user" | "assistant" | "system"; content: string }>;
+  images?: string[];
   onSwitch: (candidate: ResolvedModel, reason: string) => void;
 }): Promise<{
   text: string;
@@ -128,7 +168,16 @@ async function generateWithFailover(params: {
   inputTokens: number;
   outputTokens: number;
 }> {
-  const candidates = [params.primary, ...getFallbackModels(params.primary)];
+  const hasImages = Boolean(params.images && params.images.length > 0);
+  const rawCandidates = [params.primary, ...getFallbackModels(params.primary)];
+  // When images are attached, prioritize vision-capable Gemini models first
+  const candidates = hasImages
+    ? [
+        ...rawCandidates.filter((c) => c.provider === "gemini"),
+        ...rawCandidates.filter((c) => c.provider !== "gemini"),
+      ]
+    : rawCandidates;
+
   let lastError = "AI provider failed.";
 
   for (let i = 0; i < candidates.length; i++) {
@@ -140,15 +189,15 @@ async function generateWithFailover(params: {
     try {
       // Keep maxOutputTokens inside Groq Free Tier's 8,000 TPM cap while giving Gemini full 16k output
       const maxOutputTokens = candidate.provider === "groq" ? 4500 : 16384;
-      const compactMessages = params.messages.slice(-4).map((m) => ({
-        role: m.role,
-        content: truncate(m.content, 2500),
-      }));
+      const modelMessages = buildModelMessages(
+        params.messages,
+        candidate.provider === "gemini" ? params.images : undefined
+      );
 
       const res = await generateText({
         model: candidate.model,
         system: params.system,
-        messages: compactMessages,
+        messages: modelMessages,
         maxOutputTokens,
         maxRetries: 1,
         abortSignal: AbortSignal.timeout(90_000),
@@ -195,7 +244,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const { projectId, sandboxId, appType, modelChoice, task, messages } =
+    const { projectId, sandboxId, appType, modelChoice, task, images, messages } =
       parsed.data;
     const typePreset = getAppTypePreset(appType);
     const builderPromptForType = `${BUILDER_SYSTEM_PROMPT}\n\n=== TARGET BUILD TYPE: ${typePreset.label.toUpperCase()} ===\n${typePreset.builderGuidance}`;
@@ -203,10 +252,13 @@ export async function POST(request: Request) {
       .reverse()
       .find((m) => m.role === "user");
 
-    const resolved = resolveModel(
-      modelChoice as ModelChoice,
-      task as TaskKind
-    );
+    // Automatically select vision-capable Gemini Pro when reference screenshots are attached
+    const effectiveChoice: ModelChoice =
+      images && images.length > 0 && modelChoice === "auto"
+        ? "gemini-pro"
+        : (modelChoice as ModelChoice);
+
+    const resolved = resolveModel(effectiveChoice, task as TaskKind);
 
     if (!resolved) {
       const stream = new ReadableStream({
@@ -456,6 +508,7 @@ export async function POST(request: Request) {
               primary: activeResolved,
               system: `${builderPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${workspaceContext}`,
               messages: passMessages,
+              images: pass === 1 ? images : undefined,
               onSwitch: (candidate, reason) => {
                 activeResolved = candidate;
                 emitStep({

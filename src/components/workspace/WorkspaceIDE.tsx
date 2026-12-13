@@ -17,6 +17,7 @@ import {
   FileCode2,
   Globe,
   History,
+  ImagePlus,
   Loader2,
   Monitor,
   RefreshCw,
@@ -31,9 +32,11 @@ import {
   Terminal,
   Trash2,
   Wrench,
+  X,
 } from "lucide-react";
 import { MODEL_OPTIONS } from "@/lib/ai/models";
 import { getAppTypePreset, type AppBuildType } from "@/lib/app-types";
+import { compressImageFile } from "@/lib/image-utils";
 import { STARTER_WORKSPACE_FILES } from "@/lib/starter-files";
 import type {
   AgentToolStep,
@@ -90,9 +93,12 @@ export function WorkspaceIDE({
     useState<ModelChoice>(initialModelChoice);
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const [input, setInput] = useState("");
+  const [attachedImages, setAttachedImages] = useState<string[]>([]);
+  const [initialImages, setInitialImages] = useState<string[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [agentStatus, setAgentStatus] = useState<string | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
+  const chatFileInputRef = useRef<HTMLInputElement>(null);
 
   // Clarifying interview state
   const [interviewLoading, setInterviewLoading] = useState(false);
@@ -336,6 +342,41 @@ export function WorkspaceIDE({
       showToast,
     ]
   );
+
+  // Load any initial screenshot attached on the home launcher
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem(`project-images:${projectId}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setInitialImages(parsed);
+        }
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+  }, [projectId]);
+
+  async function addChatImageFiles(files: FileList | File[]) {
+    const remaining = 2 - attachedImages.length;
+    if (remaining <= 0) {
+      showToast("Up to 2 screenshots can be attached per message.");
+      return;
+    }
+    const list = Array.from(files).slice(0, remaining);
+    const urls: string[] = [];
+    for (const file of list) {
+      try {
+        urls.push(await compressImageFile(file));
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Invalid image file.");
+      }
+    }
+    if (urls.length > 0) {
+      setAttachedImages((prev) => [...prev, ...urls].slice(0, 2));
+    }
+  }
 
   // Auto-boot E2B sandbox on mount
   useEffect(() => {
@@ -710,11 +751,17 @@ export function WorkspaceIDE({
     }
   }
 
-  async function sendMessageToAgent(content: string, task: TaskKind) {
+  async function sendMessageToAgent(
+    content: string,
+    task: TaskKind,
+    imagesToSend?: string[]
+  ) {
+    const activeImages = imagesToSend && imagesToSend.length > 0 ? imagesToSend : undefined;
     const userMsg: ChatMessage = {
       id: `user-${Date.now()}`,
       role: "user",
       content,
+      images: activeImages,
       createdAt: new Date().toISOString(),
     };
 
@@ -730,8 +777,14 @@ export function WorkspaceIDE({
     const nextHistory = [...messages, userMsg];
     setMessages([...nextHistory, placeholderAssistant]);
     setIsStreaming(true);
-    setAgentStatus("Routing request to Groq / Gemini...");
-    appendLog(`Dispatching "${task}" task (selector: ${modelChoice})...`);
+    setAgentStatus(
+      activeImages
+        ? "Analyzing attached screenshot with Gemini Vision..."
+        : "Routing request to Groq / Gemini..."
+    );
+    appendLog(
+      `Dispatching "${task}" task${activeImages ? ` with ${activeImages.length} screenshot(s)` : ""} (selector: ${modelChoice})...`
+    );
 
     const controller = new AbortController();
     streamAbortRef.current = controller;
@@ -747,6 +800,7 @@ export function WorkspaceIDE({
           appType: initialAppType,
           modelChoice,
           task,
+          images: activeImages,
           messages: nextHistory.map((m) => ({
             role: m.role,
             content: m.content,
@@ -934,17 +988,33 @@ ${summaryLines}
 
 Please write the Prisma schema (if needed), push it to SQLite, create working API routes and a polished interactive UI in src/app/page.tsx, and verify with \`npx tsc --noEmit\`.`;
 
-    await sendMessageToAgent(promptText, "scaffold");
+    const imgs = initialImages.length > 0 ? [...initialImages] : undefined;
+    if (imgs) {
+      setInitialImages([]);
+      try {
+        sessionStorage.removeItem(`project-images:${projectId}`);
+      } catch {
+        // Ignore
+      }
+    }
+
+    await sendMessageToAgent(promptText, "scaffold", imgs);
   }
 
   async function handleChatSubmit(e: React.FormEvent) {
     e.preventDefault();
     const trimmed = input.trim();
-    if (!trimmed || isStreaming) return;
+    if ((!trimmed && attachedImages.length === 0) || isStreaming) return;
+    const text =
+      trimmed ||
+      "Update the UI to closely match the attached reference screenshot.";
+    const imgs = attachedImages.length > 0 ? [...attachedImages] : undefined;
     setInput("");
+    setAttachedImages([]);
     await sendMessageToAgent(
-      trimmed,
-      messages.length === 0 ? "scaffold" : "edit"
+      text,
+      messages.length === 0 ? "scaffold" : "edit",
+      imgs
     );
   }
 
@@ -1311,6 +1381,19 @@ Please write the Prisma schema (if needed), push it to SQLite, create working AP
                   Initial Prompt
                 </div>
                 <p className="leading-relaxed">{initialPrompt}</p>
+                {initialImages.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {initialImages.map((src, i) => (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        key={i}
+                        src={src}
+                        alt={`Design reference ${i + 1}`}
+                        className="h-14 w-20 rounded-md border border-indigo-400/40 object-cover"
+                      />
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1471,6 +1554,19 @@ Please write the Prisma schema (if needed), push it to SQLite, create working AP
                   )}
 
                   <div className="whitespace-pre-wrap break-words">
+                    {msg.images && msg.images.length > 0 && (
+                      <div className="mb-2 flex flex-wrap gap-2">
+                        {msg.images.map((src, idx) => (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            key={idx}
+                            src={src}
+                            alt={`Attached screenshot ${idx + 1}`}
+                            className="h-16 w-24 rounded-lg border border-indigo-400/40 object-cover"
+                          />
+                        ))}
+                      </div>
+                    )}
                     {msg.content ? (
                       msg.content
                     ) : isActivelyStreamingThisMsg ? (
@@ -1576,8 +1672,63 @@ Please write the Prisma schema (if needed), push it to SQLite, create working AP
             onSubmit={handleChatSubmit}
             className="border-t border-border bg-panel p-3"
           >
+            {attachedImages.length > 0 && (
+              <div className="mb-2 flex flex-wrap items-center gap-2">
+                {attachedImages.map((imgUrl, idx) => (
+                  <div
+                    key={idx}
+                    className="relative h-12 w-18 overflow-hidden rounded-lg border border-indigo-500/40 bg-canvas"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={imgUrl}
+                      alt={`Chat screenshot ${idx + 1}`}
+                      className="h-full w-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAttachedImages((prev) =>
+                          prev.filter((_, i) => i !== idx)
+                        )
+                      }
+                      className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-black/80 text-white hover:bg-rose-600"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                ))}
+                <span className="text-[10px] text-indigo-300">
+                  Gemini Vision active
+                </span>
+              </div>
+            )}
+
+            <input
+              ref={chatFileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) {
+                  addChatImageFiles(e.target.files);
+                  e.target.value = "";
+                }
+              }}
+            />
+
             <div className="mb-2 flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => chatFileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-[11px] text-slate-300 transition hover:border-indigo-500/60 hover:text-white"
+                  title="Attach UI screenshot (or Ctrl+V paste)"
+                >
+                  <ImagePlus className="h-3 w-3 text-indigo-400" />
+                  <span>Image</span>
+                </button>
                 <Cpu className="h-3.5 w-3.5 text-slate-400" />
                 <select
                   aria-label="Model Selector"
@@ -1595,7 +1746,7 @@ Please write the Prisma schema (if needed), push it to SQLite, create working AP
                 </select>
               </div>
               <span className="text-[10px] text-slate-500">
-                Gemini + Groq • Auto-Verify
+                Vision + Auto-Verify
               </span>
             </div>
 
@@ -1604,13 +1755,28 @@ Please write the Prisma schema (if needed), push it to SQLite, create working AP
                 rows={2}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
+                onPaste={(e) => {
+                  const items = e.clipboardData?.items;
+                  if (!items) return;
+                  const imageFiles: File[] = [];
+                  for (const item of Array.from(items)) {
+                    if (item.type.startsWith("image/")) {
+                      const file = item.getAsFile();
+                      if (file) imageFiles.push(file);
+                    }
+                  }
+                  if (imageFiles.length > 0) {
+                    e.preventDefault();
+                    addChatImageFiles(imageFiles);
+                  }
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
                     handleChatSubmit(e);
                   }
                 }}
-                placeholder="Ask to add a feature, update Prisma schema, or refine the UI..."
+                placeholder="Ask to add a feature, tweak UI, or paste a screenshot..."
                 className="flex-1 resize-none rounded-xl border border-border bg-surface px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-accent focus:outline-none"
               />
               {isStreaming ? (
@@ -1625,7 +1791,7 @@ Please write the Prisma schema (if needed), push it to SQLite, create working AP
               ) : (
                 <button
                   type="submit"
-                  disabled={!input.trim()}
+                  disabled={!input.trim() && attachedImages.length === 0}
                   className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent text-white transition hover:bg-accent-hover disabled:opacity-50"
                   title="Send prompt"
                 >
