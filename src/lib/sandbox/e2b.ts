@@ -51,6 +51,13 @@ export interface GitCommitInfo {
   relativeTime: string;
 }
 
+export interface SandboxDatabaseTable {
+  name: string;
+  columns: string[];
+  rowCount: number;
+  rows: Array<Record<string, unknown>>;
+}
+
 export function isE2BConfigured(): boolean {
   return Boolean(process.env.E2B_API_KEY);
 }
@@ -494,6 +501,110 @@ export async function rollbackToCommit(
 
   await startOrRestartDevServer(sandbox);
   return { ok: true, commitHash: chosen };
+}
+
+export async function inspectSandboxDatabase(
+  sandbox: Sandbox
+): Promise<{ tables: SandboxDatabaseTable[]; dbPath: string }> {
+  const pyScript = `
+import os, json, sqlite3
+candidates = ["${APP_DIR}/prisma/dev.db", "${APP_DIR}/dev.db"]
+db_path = next((p for p in candidates if os.path.exists(p)), "")
+if not db_path:
+    print(json.dumps({"dbPath": "", "tables": []}))
+    raise SystemExit(0)
+
+conn = sqlite3.connect(db_path)
+conn.row_factory = sqlite3.Row
+cur = conn.cursor()
+table_rows = cur.execute(
+    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != '_prisma_migrations' ORDER BY name"
+).fetchall()
+
+tables = []
+for tr in table_rows:
+    tname = tr["name"]
+    safe_t = tname.replace('"', '""')
+    cols = [c[1] for c in cur.execute(f'PRAGMA table_info("{safe_t}")').fetchall()]
+    total = cur.execute(f'SELECT COUNT(*) FROM "{safe_t}"').fetchone()[0]
+    rows = [dict(r) for r in cur.execute(f'SELECT * FROM "{safe_t}" LIMIT 50').fetchall()]
+    tables.append({"name": tname, "columns": cols, "rowCount": total, "rows": rows})
+
+conn.close()
+print(json.dumps({"dbPath": db_path, "tables": tables}, default=str))
+`.trim();
+
+  const res = await safeRunCommand(
+    sandbox,
+    `python3 - <<'PY'\n${pyScript}\nPY`,
+    { cwd: "/home/user", timeoutMs: 20_000 }
+  );
+
+  if (res.exitCode !== 0 || !res.stdout.trim()) {
+    return { tables: [], dbPath: "" };
+  }
+
+  try {
+    return JSON.parse(res.stdout.trim()) as {
+      tables: SandboxDatabaseTable[];
+      dbPath: string;
+    };
+  } catch {
+    return { tables: [], dbPath: "" };
+  }
+}
+
+export async function deleteSandboxDatabaseRow(
+  sandbox: Sandbox,
+  tableName: string,
+  rowId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const payloadB64 = Buffer.from(
+    JSON.stringify({ tableName, rowId }),
+    "utf8"
+  ).toString("base64");
+
+  const pyScript = `
+import os, json, base64, sqlite3
+args = json.loads(base64.b64decode("${payloadB64}").decode("utf-8"))
+tname = args["tableName"]
+rid = args["rowId"]
+candidates = ["${APP_DIR}/prisma/dev.db", "${APP_DIR}/dev.db"]
+db_path = next((p for p in candidates if os.path.exists(p)), "")
+if not db_path:
+    print(json.dumps({"ok": False, "error": "Database file not found"}))
+    raise SystemExit(0)
+
+conn = sqlite3.connect(db_path)
+cur = conn.cursor()
+valid = {r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+if tname not in valid:
+    print(json.dumps({"ok": False, "error": "Table not found"}))
+    conn.close()
+    raise SystemExit(0)
+
+safe_t = tname.replace('"', '""')
+cur.execute(f'DELETE FROM "{safe_t}" WHERE id = ?', (rid,))
+conn.commit()
+conn.close()
+print(json.dumps({"ok": True}))
+`.trim();
+
+  const res = await safeRunCommand(
+    sandbox,
+    `python3 - <<'PY'\n${pyScript}\nPY`,
+    { cwd: "/home/user", timeoutMs: 15_000 }
+  );
+
+  if (res.exitCode !== 0 || !res.stdout.trim()) {
+    return { ok: false, error: res.stderr || "Delete query failed." };
+  }
+
+  try {
+    return JSON.parse(res.stdout.trim()) as { ok: boolean; error?: string };
+  } catch {
+    return { ok: false, error: "Unexpected response from SQLite." };
+  }
 }
 
 export async function killSandbox(

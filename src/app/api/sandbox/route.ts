@@ -3,8 +3,10 @@ import { z } from "zod";
 import {
   commitCheckpoint,
   connectExistingSandbox,
+  deleteSandboxDatabaseRow,
   getGitHistory,
   getOrCreateSandbox,
+  inspectSandboxDatabase,
   isE2BConfigured,
   listAppFiles,
   readAppFile,
@@ -60,6 +62,16 @@ const sandboxActionSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("logs"),
     sandboxId: z.string().min(1),
+  }),
+  z.object({
+    action: z.literal("db"),
+    sandboxId: z.string().min(1),
+  }),
+  z.object({
+    action: z.literal("db-delete"),
+    sandboxId: z.string().min(1),
+    table: z.string().min(1),
+    id: z.string().min(1),
   }),
   z.object({
     action: z.literal("restart"),
@@ -293,6 +305,27 @@ export async function POST(request: Request) {
     if (input.action === "logs") {
       const logs = await readDevLogs(session.sandbox);
       return NextResponse.json({ logs });
+    }
+
+    if (input.action === "db") {
+      const db = await inspectSandboxDatabase(session.sandbox);
+      return NextResponse.json(db);
+    }
+
+    if (input.action === "db-delete") {
+      const result = await deleteSandboxDatabaseRow(
+        session.sandbox,
+        input.table,
+        input.id
+      );
+      if (!result.ok) {
+        return NextResponse.json(
+          { error: result.error || "Could not delete row." },
+          { status: 400 }
+        );
+      }
+      const db = await inspectSandboxDatabase(session.sandbox);
+      return NextResponse.json({ ok: true, ...db });
     }
 
     if (input.action === "restart") {

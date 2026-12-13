@@ -62,3 +62,10 @@ export interface GitCheckpoint {
   message: string;
   relativeTime: string;
 }
+
+export interface DatabaseTableInfo {
+  name: string;
+  columns: string[];
+  rowCount: number;
+  rows: Array<Record<string, unknown>>;
+}
