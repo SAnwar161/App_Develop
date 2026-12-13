@@ -33,6 +33,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { MODEL_OPTIONS } from "@/lib/ai/models";
+import { getAppTypePreset, type AppBuildType } from "@/lib/app-types";
 import { STARTER_WORKSPACE_FILES } from "@/lib/starter-files";
 import type {
   AgentToolStep,
@@ -55,6 +56,7 @@ interface WorkspaceIDEProps {
   initialDeployUrl?: string | null;
   initialDeploymentId?: string | null;
   initialVercelProjectName?: string | null;
+  initialAppType?: AppBuildType;
   e2bEnabled: boolean;
   vercelEnabled: boolean;
 }
@@ -75,10 +77,12 @@ export function WorkspaceIDE({
   initialDeployUrl = null,
   initialDeploymentId = null,
   initialVercelProjectName = null,
+  initialAppType = "web-app",
   e2bEnabled,
   vercelEnabled,
 }: WorkspaceIDEProps) {
   const router = useRouter();
+  const appTypePreset = getAppTypePreset(initialAppType);
   const [projectName, setProjectName] = useState(initialName);
   const [showDeleteMenu, setShowDeleteMenu] = useState(false);
   const [deletingProject, setDeletingProject] = useState(false);
@@ -141,7 +145,9 @@ export function WorkspaceIDE({
 
   // Right pane tabs & live code editor
   const [activeTab, setActiveTab] = useState<RightTab>("preview");
-  const [viewport, setViewport] = useState<ViewportSize>("desktop");
+  const [viewport, setViewport] = useState<ViewportSize>(
+    appTypePreset.defaultViewport
+  );
   const [liveFiles, setLiveFiles] = useState<string[]>(
     STARTER_WORKSPACE_FILES.map((f) => f.path)
   );
@@ -353,6 +359,7 @@ export function WorkspaceIDE({
           body: JSON.stringify({
             prompt: initialPrompt,
             modelChoice: initialModelChoice,
+            appType: initialAppType,
           }),
         });
         const data = await res.json();
@@ -737,6 +744,7 @@ export function WorkspaceIDE({
         body: JSON.stringify({
           projectId,
           sandboxId,
+          appType: initialAppType,
           modelChoice,
           task,
           messages: nextHistory.map((m) => ({
@@ -960,7 +968,12 @@ Please write the Prisma schema (if needed), push it to SQLite, create working AP
             <ArrowLeft className="h-4 w-4" />
           </Link>
           <div>
-            <h1 className="text-sm font-semibold text-white">{projectName}</h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-sm font-semibold text-white">{projectName}</h1>
+              <span className="rounded-full border border-indigo-500/30 bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-indigo-200">
+                {appTypePreset.label}
+              </span>
+            </div>
             <p className="flex items-center gap-1.5 text-[11px] text-slate-400">
               <span
                 className={`h-1.5 w-1.5 rounded-full ${

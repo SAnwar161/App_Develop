@@ -5,6 +5,16 @@ import { createServerSupabaseClient } from "@/lib/supabase/server";
 const createProjectSchema = z.object({
   name: z.string().min(1).max(120),
   initialPrompt: z.string().min(3),
+  appType: z
+    .enum([
+      "web-app",
+      "mobile-app",
+      "ai-agent",
+      "saas-app",
+      "dashboard",
+      "landing-page",
+    ])
+    .default("web-app"),
 });
 
 export async function GET() {
@@ -86,6 +96,7 @@ export async function POST(request: Request) {
         user_id: user.id,
         name: parsed.data.name,
         initial_prompt: parsed.data.initialPrompt,
+        spec_json: { appType: parsed.data.appType },
         status: "interviewing",
       })
       .select("id, name, initial_prompt, status, preview_url, deploy_url, updated_at")

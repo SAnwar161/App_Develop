@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { resolveModel } from "@/lib/ai/models";
 import { INTERVIEW_SYSTEM_PROMPT } from "@/lib/ai/prompts";
+import { getAppTypePreset } from "@/lib/app-types";
 import type { InterviewQuestion, ModelChoice } from "@/lib/types";
 
 const requestSchema = z.object({
@@ -10,6 +11,16 @@ const requestSchema = z.object({
   modelChoice: z
     .enum(["auto", "gemini-flash", "gemini-pro", "grok-fast", "grok-pro"])
     .default("auto"),
+  appType: z
+    .enum([
+      "web-app",
+      "mobile-app",
+      "ai-agent",
+      "saas-app",
+      "dashboard",
+      "landing-page",
+    ])
+    .default("web-app"),
 });
 
 const interviewResponseSchema = z.object({
@@ -84,7 +95,8 @@ export async function POST(request: Request) {
       );
     }
 
-    const { prompt, modelChoice } = parsed.data;
+    const { prompt, modelChoice, appType } = parsed.data;
+    const preset = getAppTypePreset(appType);
     const resolved = resolveModel(modelChoice as ModelChoice, "interview");
 
     if (!resolved) {
@@ -101,8 +113,8 @@ export async function POST(request: Request) {
       const { object } = await generateObject({
         model: resolved.model,
         schema: interviewResponseSchema,
-        system: INTERVIEW_SYSTEM_PROMPT,
-        prompt: `User app idea: "${prompt}"`,
+        system: `${INTERVIEW_SYSTEM_PROMPT}\n\nTarget Project Type: ${preset.label} (${preset.tagline}). ${preset.interviewGuidance}`,
+        prompt: `User ${preset.label} idea: "${prompt}"`,
         abortSignal: AbortSignal.timeout(15_000),
       });
 

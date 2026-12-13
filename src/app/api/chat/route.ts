@@ -15,6 +15,7 @@ import {
   BUILDER_SYSTEM_PROMPT,
   PLAN_ONLY_SYSTEM_PROMPT,
 } from "@/lib/ai/prompts";
+import { getAppTypePreset } from "@/lib/app-types";
 import { deductCredits, getUserCreditBalance } from "@/lib/billing/credits";
 import {
   SANDBOX_TIMEOUT_MS,
@@ -38,6 +39,16 @@ export const maxDuration = 300;
 const chatSchema = z.object({
   projectId: z.string().default("local-default"),
   sandboxId: z.string().nullable().optional(),
+  appType: z
+    .enum([
+      "web-app",
+      "mobile-app",
+      "ai-agent",
+      "saas-app",
+      "dashboard",
+      "landing-page",
+    ])
+    .default("web-app"),
   modelChoice: z
     .enum(["auto", "gemini-flash", "gemini-pro", "grok-fast", "grok-pro"])
     .default("auto"),
@@ -184,7 +195,10 @@ export async function POST(request: Request) {
       );
     }
 
-    const { projectId, sandboxId, modelChoice, task, messages } = parsed.data;
+    const { projectId, sandboxId, appType, modelChoice, task, messages } =
+      parsed.data;
+    const typePreset = getAppTypePreset(appType);
+    const builderPromptForType = `${BUILDER_SYSTEM_PROMPT}\n\n=== TARGET BUILD TYPE: ${typePreset.label.toUpperCase()} ===\n${typePreset.builderGuidance}`;
     const latestUserMessage = [...messages]
       .reverse()
       .find((m) => m.role === "user");
@@ -440,7 +454,7 @@ export async function POST(request: Request) {
 
             const genResult = await generateWithFailover({
               primary: activeResolved,
-              system: `${BUILDER_SYSTEM_PROMPT}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${workspaceContext}`,
+              system: `${builderPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${workspaceContext}`,
               messages: passMessages,
               onSwitch: (candidate, reason) => {
                 activeResolved = candidate;
@@ -574,7 +588,7 @@ Do NOT rewrite files that are already complete. Output ONLY the remaining/missin
               const updatedContext = await buildWorkspaceContext(sandbox);
               const fixResult = await generateWithFailover({
                 primary: activeResolved,
-                system: `${BUILDER_SYSTEM_PROMPT}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedContext}`,
+                system: `${builderPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedContext}`,
                 messages: [
                   ...conversationHistory,
                   {

@@ -2,29 +2,52 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowUpRight, Cpu, Loader2, Sparkles } from "lucide-react";
+import {
+  ArrowUpRight,
+  BarChart3,
+  Bot,
+  Cpu,
+  Globe,
+  Layers,
+  LayoutTemplate,
+  Loader2,
+  Smartphone,
+  Sparkles,
+} from "lucide-react";
 import { MODEL_OPTIONS } from "@/lib/ai/models";
+import {
+  APP_TYPE_PRESETS,
+  getAppTypePreset,
+  type AppBuildType,
+} from "@/lib/app-types";
 import type { ModelChoice } from "@/lib/types";
 
-const EXAMPLE_PROMPTS = [
-  "Build a habit tracker with categories, daily streaks, and weekly analytics",
-  "Create a freelance invoice & client CRM with PDF export and payment status",
-  "Build a team issue tracker with Kanban columns, priorities, and comments",
-  "Create a personal finance budget planner with recurring expenses and charts",
-];
+const TYPE_ICONS: Record<AppBuildType, typeof Globe> = {
+  "web-app": Globe,
+  "mobile-app": Smartphone,
+  "ai-agent": Bot,
+  "saas-app": Layers,
+  dashboard: BarChart3,
+  "landing-page": LayoutTemplate,
+};
 
 export function PromptLauncher() {
   const router = useRouter();
   const [prompt, setPrompt] = useState("");
+  const [appType, setAppType] = useState<AppBuildType>("web-app");
   const [modelChoice, setModelChoice] = useState<ModelChoice>("auto");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const activePreset = getAppTypePreset(appType);
 
   async function handleStart(e?: React.FormEvent) {
     if (e) e.preventDefault();
     const trimmed = prompt.trim();
     if (trimmed.length < 3) {
-      setError("Describe the web app you want to build (at least a few words).");
+      setError(
+        `Describe the ${activePreset.label.toLowerCase()} you want to build (at least a few words).`
+      );
       return;
     }
 
@@ -37,12 +60,16 @@ export function PromptLauncher() {
           .split(/\s+/)
           .slice(0, 5)
           .join(" ")
-          .replace(/[^\w\s-]/g, "") || "New Web App";
+          .replace(/[^\w\s-]/g, "") || `New ${activePreset.label}`;
 
       const res = await fetch("/api/projects", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, initialPrompt: trimmed }),
+        body: JSON.stringify({
+          name,
+          initialPrompt: trimmed,
+          appType,
+        }),
       });
 
       const data = await res.json();
@@ -52,7 +79,6 @@ export function PromptLauncher() {
 
       const projectId = data.project.id as string;
 
-      // Save initial prompt locally so local preview mode works immediately
       try {
         sessionStorage.setItem(
           `project:${projectId}`,
@@ -61,6 +87,7 @@ export function PromptLauncher() {
             name: data.project.name,
             initialPrompt: trimmed,
             modelChoice,
+            appType,
           })
         );
       } catch {
@@ -70,6 +97,7 @@ export function PromptLauncher() {
       const params = new URLSearchParams({
         prompt: trimmed,
         model: modelChoice,
+        type: appType,
       });
       router.push(`/project/${projectId}?${params.toString()}`);
     } catch (err) {
@@ -93,10 +121,11 @@ export function PromptLauncher() {
             }
           }}
           rows={4}
-          placeholder="Describe the full-stack Next.js + Database web app you want to build..."
+          placeholder={activePreset.placeholder}
           className="w-full resize-none bg-transparent px-2 py-1.5 text-base text-slate-100 placeholder:text-slate-500 focus:outline-none"
         />
 
+        {/* Model Selector & Build App Row */}
         <div className="mt-2 flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-3">
           <div className="flex items-center gap-2">
             <Cpu className="h-4 w-4 text-slate-400" />
@@ -113,7 +142,7 @@ export function PromptLauncher() {
               ))}
             </select>
             <span className="hidden text-xs text-slate-500 sm:inline">
-              Gemini + Grok Router
+              Gemini + Groq/Grok Router
             </span>
           </div>
 
@@ -130,10 +159,37 @@ export function PromptLauncher() {
             ) : (
               <>
                 <Sparkles className="h-4 w-4" />
-                Build App
+                Build {activePreset.shortLabel}
               </>
             )}
           </button>
+        </div>
+
+        {/* Build Type Suggestion Pills (placed directly below Auto / Router / Build App row) */}
+        <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-border/50 pt-3">
+          <span className="mr-1 text-[11px] font-medium text-slate-500">
+            Build as:
+          </span>
+          {APP_TYPE_PRESETS.map((preset) => {
+            const Icon = TYPE_ICONS[preset.id];
+            const selected = appType === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => setAppType(preset.id)}
+                title={preset.tagline}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition ${
+                  selected
+                    ? "border-accent bg-accent-soft text-indigo-200 shadow-sm shadow-indigo-500/20"
+                    : "border-border bg-surface/70 text-slate-300 hover:border-slate-500 hover:text-white"
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {preset.label}
+              </button>
+            );
+          })}
         </div>
       </form>
 
@@ -141,8 +197,9 @@ export function PromptLauncher() {
         <p className="mt-2 text-center text-xs text-rose-400">{error}</p>
       )}
 
+      {/* Tailored Example Prompts for the Selected Build Type */}
       <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-        {EXAMPLE_PROMPTS.map((example) => (
+        {activePreset.examples.map((example) => (
           <button
             key={example}
             type="button"

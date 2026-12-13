@@ -1,4 +1,5 @@
 import { WorkspaceIDE } from "@/components/workspace/WorkspaceIDE";
+import { VALID_APP_TYPES, type AppBuildType } from "@/lib/app-types";
 import { isVercelConfigured } from "@/lib/deploy/vercel";
 import { isE2BConfigured } from "@/lib/sandbox/e2b";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
@@ -6,7 +7,7 @@ import type { AgentToolStep, ChatMessage, ModelChoice } from "@/lib/types";
 
 interface ProjectPageProps {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ prompt?: string; model?: string }>;
+  searchParams: Promise<{ prompt?: string; model?: string; type?: string }>;
 }
 
 const VALID_MODELS: ModelChoice[] = [
@@ -33,6 +34,11 @@ export default async function ProjectPage({
   let initialDeployUrl: string | null = null;
   let initialDeploymentId: string | null = null;
   let initialVercelProjectName: string | null = null;
+  let appType: AppBuildType = VALID_APP_TYPES.includes(
+    query.type as AppBuildType
+  )
+    ? (query.type as AppBuildType)
+    : "web-app";
 
   const modelChoice: ModelChoice = VALID_MODELS.includes(
     query.model as ModelChoice
@@ -50,7 +56,7 @@ export default async function ProjectPage({
         supabase
           .from("projects")
           .select(
-            "name, initial_prompt, sandbox_id, preview_url, snapshot_key, deploy_url, vercel_deployment_id"
+            "name, initial_prompt, spec_json, sandbox_id, preview_url, snapshot_key, deploy_url, vercel_deployment_id"
           )
           .eq("id", id)
           .single(),
@@ -74,6 +80,11 @@ export default async function ProjectPage({
         initialSnapshotKey = project.snapshot_key ?? null;
         initialDeployUrl = project.deploy_url ?? null;
         initialDeploymentId = project.vercel_deployment_id ?? null;
+        const storedType = (project.spec_json as { appType?: string } | null)
+          ?.appType;
+        if (storedType && VALID_APP_TYPES.includes(storedType as AppBuildType)) {
+          appType = storedType as AppBuildType;
+        }
 
         const { data: messageRows } = await supabase
           .from("messages")
@@ -122,6 +133,7 @@ export default async function ProjectPage({
       initialDeployUrl={initialDeployUrl}
       initialDeploymentId={initialDeploymentId}
       initialVercelProjectName={initialVercelProjectName}
+      initialAppType={appType}
       e2bEnabled={isE2BConfigured()}
       vercelEnabled={isVercelConfigured()}
     />
