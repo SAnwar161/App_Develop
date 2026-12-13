@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Sparkles, LayoutGrid, LogIn, CreditCard } from "lucide-react";
+import { Sparkles, LayoutGrid, LogIn, CreditCard, Shield } from "lucide-react";
 
 export function TopNav() {
   const pathname = usePathname();
@@ -41,6 +41,17 @@ export function TopNav() {
           >
             <CreditCard className="h-4 w-4" />
             Billing
+          </Link>
+          <Link
+            href="/admin"
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
+              pathname === "/admin"
+                ? "bg-surface text-white"
+                : "text-slate-300 hover:bg-surface hover:text-white"
+            }`}
+          >
+            <Shield className="h-4 w-4" />
+            Admin
           </Link>
           <Link
             href="/login"
