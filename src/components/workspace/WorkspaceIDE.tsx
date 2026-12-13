@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import {
   AlertCircle,
   ArrowLeft,
+  Bug,
   Check,
   CheckCircle2,
   Cloud,
@@ -72,6 +73,13 @@ interface WorkspaceIDEProps {
 type RightTab = "preview" | "code" | "db" | "logs";
 type ViewportSize = "desktop" | "tablet" | "mobile";
 type SandboxState = "idle" | "booting" | "ready" | "error";
+
+interface CapturedRuntimeError {
+  summary: string;
+  details: string;
+  httpStatus: number;
+  fingerprint: string;
+}
 
 export function WorkspaceIDE({
   projectId,
@@ -188,6 +196,13 @@ export function WorkspaceIDE({
     "[studio] Workspace initialized (Phase 3 — Snapshots, Live Editor, Undo & ZIP Export)",
   ]);
   const [devLogs, setDevLogs] = useState<string[]>([]);
+  const [runtimeError, setRuntimeError] = useState<CapturedRuntimeError | null>(
+    null
+  );
+  const [dismissedErrorFp, setDismissedErrorFp] = useState<string | null>(null);
+  const [showErrorTrace, setShowErrorTrace] = useState(false);
+  const [checkingErrors, setCheckingErrors] = useState(false);
+  const lastHealthCheckAtRef = useRef<number>(0);
   const [toast, setToast] = useState<string | null>(null);
 
   const chatEndRef = useRef<HTMLDivElement>(null);
@@ -282,6 +297,55 @@ export function WorkspaceIDE({
       // Ignore transient log polling error
     }
   }, []);
+
+  const checkRuntimeError = useCallback(
+    async (
+      activeSandboxId: string,
+      options?: { silent?: boolean; force?: boolean }
+    ) => {
+      const now = Date.now();
+      if (!options?.force && now - lastHealthCheckAtRef.current < 4000) {
+        return;
+      }
+      lastHealthCheckAtRef.current = now;
+      setCheckingErrors(true);
+      try {
+        const res = await fetch("/api/sandbox", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "health",
+            sandboxId: activeSandboxId,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) return;
+        if (Array.isArray(data.logs)) {
+          setDevLogs(data.logs);
+        }
+        if (data.runtimeError) {
+          setRuntimeError(data.runtimeError as CapturedRuntimeError);
+          if (!options?.silent) {
+            appendLog(
+              `Runtime error captured (HTTP ${data.runtimeError.httpStatus}): ${data.runtimeError.summary}`
+            );
+          }
+        } else {
+          setRuntimeError(null);
+          setDismissedErrorFp(null);
+          setShowErrorTrace(false);
+          if (!options?.silent) {
+            showToast("No runtime errors detected (HTTP 200 OK).");
+          }
+        }
+      } catch {
+        // Ignore transient health probe errors
+      } finally {
+        setCheckingErrors(false);
+      }
+    },
+    [appendLog, showToast]
+  );
 
   const refreshSandboxDb = useCallback(
     async (activeSandboxId: string) => {
@@ -532,6 +596,9 @@ export function WorkspaceIDE({
         `Saved ${selectedFilePath}${data.commitHash ? ` (git ${data.commitHash})` : ""}.`
       );
       showToast(`Saved ${selectedFilePath} & refreshed preview.`);
+      setTimeout(() => {
+        void checkRuntimeError(sandboxId, { silent: true, force: true });
+      }, 1500);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to save file.";
       appendLog(`Save error: ${msg}`);
@@ -548,6 +615,7 @@ export function WorkspaceIDE({
     savingFile,
     selectedFilePath,
     showToast,
+    checkRuntimeError,
   ]);
 
   async function handleUndo(commitHash?: string) {
@@ -1022,6 +1090,9 @@ export function WorkspaceIDE({
               );
               if (activeId) {
                 refreshSandboxLogs(activeId);
+                setTimeout(() => {
+                  void checkRuntimeError(activeId, { silent: true, force: true });
+                }, 1500);
               }
             }
           }
@@ -1098,6 +1169,32 @@ Please write the Prisma schema (if needed), push it to SQLite, create working AP
       imgs
     );
   }
+
+  async function handleAutoFixRuntimeError() {
+    if (!runtimeError || isStreaming) return;
+    const errSnapshot = runtimeError;
+    setRuntimeError(null);
+    setDismissedErrorFp(null);
+    setShowErrorTrace(false);
+
+    const fixPrompt = `Fix this live runtime/compile error captured from the running Next.js app (HTTP ${errSnapshot.httpStatus}):
+
+Summary: ${errSnapshot.summary}
+
+Server log / stack trace:
+\`\`\`
+${errSnapshot.details}
+\`\`\`
+
+Inspect the affected files, fix the root cause (including Prisma schema/db sync if it is a database error), verify with \`npx tsc --noEmit\`, and confirm the app returns HTTP 200.`;
+
+    await sendMessageToAgent(fixPrompt, "debug");
+  }
+
+  const activeRuntimeError =
+    runtimeError && runtimeError.fingerprint !== dismissedErrorFp
+      ? runtimeError
+      : null;
 
   const viewportWidthClass =
     viewport === "mobile"
@@ -1815,6 +1912,25 @@ Please write the Prisma schema (if needed), push it to SQLite, create working AP
               }}
             />
 
+            {activeRuntimeError && !isStreaming && (
+              <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-2.5 py-2 text-[11px] text-rose-200">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <Bug className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                  <span className="truncate font-medium">
+                    {activeRuntimeError.summary}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAutoFixRuntimeError}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-rose-500"
+                >
+                  <Wrench className="h-3 w-3" />
+                  Fix Error
+                </button>
+              </div>
+            )}
+
             <div className="mb-2 flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <button
@@ -2011,30 +2127,112 @@ Please write the Prisma schema (if needed), push it to SQLite, create working AP
                 className={`mx-auto flex h-full w-full flex-col overflow-hidden rounded-xl border border-border bg-panel transition-all ${viewportWidthClass}`}
               >
                 {/* Browser Address Bar */}
-                <div className="flex items-center justify-between border-b border-border bg-surface px-3 py-2 text-[11px] text-slate-400">
+                <div className="flex items-center justify-between gap-2 border-b border-border bg-surface px-3 py-2 text-[11px] text-slate-400">
                   <span className="truncate font-mono text-slate-300">
                     {previewUrl || "Provisioning E2B sandbox preview URL..."}
                   </span>
-                  {previewUrl ? (
-                    <a
-                      href={previewUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex shrink-0 items-center gap-1 text-emerald-400 hover:text-emerald-300"
-                    >
-                      Open Live
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
-                  ) : (
-                    <span className="text-amber-300">
-                      {sandboxState === "booting"
-                        ? "Booting..."
-                        : e2bEnabled
-                        ? "Standby"
-                        : "E2B key missing"}
-                    </span>
-                  )}
+                  <div className="flex shrink-0 items-center gap-2.5">
+                    {sandboxId && sandboxState === "ready" && (
+                      <button
+                        type="button"
+                        disabled={checkingErrors}
+                        onClick={() =>
+                          void checkRuntimeError(sandboxId, {
+                            silent: false,
+                            force: true,
+                          })
+                        }
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition disabled:opacity-50 ${
+                          activeRuntimeError
+                            ? "border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
+                            : "border-border bg-panel text-slate-300 hover:border-slate-500 hover:text-white"
+                        }`}
+                        title="Check Next.js server logs and HTTP status for runtime errors"
+                      >
+                        {checkingErrors ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Bug className="h-3 w-3" />
+                        )}
+                        <span>
+                          {activeRuntimeError ? "Error Found" : "Scan Errors"}
+                        </span>
+                      </button>
+                    )}
+                    {previewUrl ? (
+                      <a
+                        href={previewUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex shrink-0 items-center gap-1 text-emerald-400 hover:text-emerald-300"
+                      >
+                        Open Live
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    ) : (
+                      <span className="text-amber-300">
+                        {sandboxState === "booting"
+                          ? "Booting..."
+                          : e2bEnabled
+                          ? "Standby"
+                          : "E2B key missing"}
+                      </span>
+                    )}
+                  </div>
                 </div>
+
+                {/* Auto-Captured Runtime Error Banner */}
+                {activeRuntimeError && (
+                  <div className="border-b border-rose-500/40 bg-rose-950/70 px-3.5 py-2.5 text-xs text-rose-100">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <span className="shrink-0 rounded bg-rose-500/25 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-200">
+                          {activeRuntimeError.httpStatus === 0
+                            ? "SERVER DOWN"
+                            : `HTTP ${activeRuntimeError.httpStatus}`}
+                        </span>
+                        <span className="truncate font-medium text-rose-100">
+                          {activeRuntimeError.summary}
+                        </span>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowErrorTrace((v) => !v)}
+                          className="rounded-md border border-rose-400/30 bg-rose-900/40 px-2 py-1 text-[11px] text-rose-200 transition hover:bg-rose-900/70"
+                        >
+                          {showErrorTrace ? "Hide Trace" : "View Trace"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isStreaming}
+                          onClick={handleAutoFixRuntimeError}
+                          className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-rose-500 disabled:opacity-50"
+                        >
+                          <Wrench className="h-3 w-3" />
+                          Fix Error Automatically
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDismissedErrorFp(activeRuntimeError.fingerprint)
+                          }
+                          className="rounded p-1 text-rose-300 hover:bg-rose-900/60 hover:text-white"
+                          title="Dismiss error banner"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {showErrorTrace && (
+                      <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-rose-500/30 bg-black/50 p-2.5 font-mono text-[11px] text-rose-200">
+                        {activeRuntimeError.details}
+                      </pre>
+                    )}
+                  </div>
+                )}
 
                 {/* Live iframe or Status View */}
                 {previewUrl && sandboxState === "ready" ? (
@@ -2043,6 +2241,13 @@ Please write the Prisma schema (if needed), push it to SQLite, create working AP
                     src={previewUrl}
                     title="Live E2B App Preview"
                     className="h-full w-full flex-1 bg-white"
+                    onLoad={() => {
+                      if (sandboxId && !isStreaming) {
+                        setTimeout(() => {
+                          void checkRuntimeError(sandboxId, { silent: true });
+                        }, 1200);
+                      }
+                    }}
                   />
                 ) : sandboxState === "booting" ? (
                   <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">

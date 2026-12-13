@@ -58,6 +58,13 @@ export interface SandboxDatabaseTable {
   rows: Array<Record<string, unknown>>;
 }
 
+export interface SandboxRuntimeError {
+  summary: string;
+  details: string;
+  httpStatus: number;
+  fingerprint: string;
+}
+
 export function isE2BConfigured(): boolean {
   return Boolean(process.env.E2B_API_KEY);
 }
@@ -422,6 +429,127 @@ export async function readDevLogs(sandbox: Sandbox): Promise<string[]> {
   return res.stdout
     .split(/\r?\n/)
     .filter((line) => line.length > 0);
+}
+
+const ANSI_REGEX = /\u001b\[[0-9;]*[a-zA-Z]/g;
+
+const ERROR_LINE_PATTERNS = [
+  /^\s*⨯\s+/,
+  /\bUnhandled Runtime Error\b/i,
+  /\bFailed to compile\b/i,
+  /\bModule not found\b/i,
+  /\bSyntaxError\b/,
+  /\bReferenceError\b/,
+  /\bTypeError:/,
+  /\bPrismaClient(KnownRequest|Initialization|Validation|RustPanic)Error\b/,
+  /\bInvalid `prisma\./,
+  /\bApplication error: a (client|server)-side exception\b/i,
+  /\bError:\s+\S+/,
+  /\bGET \/.* 500\b/,
+  /\bPOST \/.* 500\b/,
+];
+
+function stripAnsi(text: string): string {
+  return text.replace(ANSI_REGEX, "");
+}
+
+/**
+ * Probes http://127.0.0.1:3000 inside the sandbox and inspects /tmp/next-dev.log
+ * for active Next.js compile, runtime, or Prisma errors while ignoring stale resolved errors.
+ */
+export async function detectSandboxRuntimeError(sandbox: Sandbox): Promise<{
+  httpStatus: number;
+  logs: string[];
+  runtimeError: SandboxRuntimeError | null;
+}> {
+  const [probeRes, logRes] = await Promise.all([
+    safeRunCommand(
+      sandbox,
+      `curl -s --max-time 8 -o /tmp/appforge-probe.html -w "%{http_code}" http://127.0.0.1:3000/ || echo "000"`,
+      { cwd: "/home/user", timeoutMs: 12_000 }
+    ),
+    safeRunCommand(
+      sandbox,
+      `tail -n 120 ${DEV_LOG_PATH} 2>/dev/null || true`,
+      { cwd: APP_DIR, timeoutMs: 10_000 }
+    ),
+  ]);
+
+  const rawStatus = probeRes.stdout.trim();
+  const httpStatus = /^\d{3}$/.test(rawStatus) ? Number(rawStatus) : 0;
+
+  const logs = logRes.stdout
+    .split(/\r?\n/)
+    .map((line) => stripAnsi(line))
+    .filter((line) => line.length > 0);
+
+  // If the home page is returning HTTP 200, only inspect log lines AFTER the last clean "GET / 200"
+  // so previously fixed errors do not linger as false positives.
+  let recentLines = logs;
+  if (httpStatus >= 200 && httpStatus < 400) {
+    let lastCleanIdx = -1;
+    for (let i = logs.length - 1; i >= 0; i--) {
+      if (/\bGET \/\s+200\b/.test(logs[i]) || /✓\s*Ready in/i.test(logs[i])) {
+        lastCleanIdx = i;
+        break;
+      }
+    }
+    if (lastCleanIdx >= 0) {
+      recentLines = logs.slice(lastCleanIdx + 1);
+    }
+  }
+
+  const firstErrorIdx = recentLines.findIndex((line) =>
+    ERROR_LINE_PATTERNS.some((rx) => rx.test(line))
+  );
+
+  // Server unreachable or crashed
+  if (httpStatus === 0) {
+    const snippet = logs.slice(-25).join("\n").slice(0, 1800);
+    const summary = "Next.js dev server is not responding on port 3000";
+    return {
+      httpStatus,
+      logs: logs.slice(-80),
+      runtimeError: {
+        summary,
+        details: snippet || "Port 3000 returned no response (server stopped or crashed).",
+        httpStatus,
+        fingerprint: `000:${summary}`,
+      },
+    };
+  }
+
+  // Server returned 5xx or active error lines found after the last clean load
+  if (httpStatus >= 500 || firstErrorIdx !== -1) {
+    const errorBlock =
+      firstErrorIdx !== -1
+        ? recentLines.slice(Math.max(0, firstErrorIdx - 1), firstErrorIdx + 35)
+        : logs.slice(-30);
+
+    const cleanDetails = errorBlock.join("\n").trim().slice(0, 1800);
+    const primaryLine =
+      (firstErrorIdx !== -1 ? recentLines[firstErrorIdx] : errorBlock[0]) ||
+      `HTTP ${httpStatus} Internal Server Error`;
+    const summary = primaryLine.replace(/^\s*⨯\s*/, "").trim().slice(0, 140);
+    const fingerprint = `${httpStatus}:${summary.slice(0, 90)}`;
+
+    return {
+      httpStatus,
+      logs: logs.slice(-80),
+      runtimeError: {
+        summary,
+        details: cleanDetails || `Route "/" returned HTTP ${httpStatus}.`,
+        httpStatus,
+        fingerprint,
+      },
+    };
+  }
+
+  return {
+    httpStatus,
+    logs: logs.slice(-80),
+    runtimeError: null,
+  };
 }
 
 export async function commitCheckpoint(

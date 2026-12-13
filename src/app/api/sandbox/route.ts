@@ -4,6 +4,7 @@ import {
   commitCheckpoint,
   connectExistingSandbox,
   deleteSandboxDatabaseRow,
+  detectSandboxRuntimeError,
   getGitHistory,
   getOrCreateSandbox,
   inspectSandboxDatabase,
@@ -62,6 +63,10 @@ const sandboxActionSchema = z.discriminatedUnion("action", [
   }),
   z.object({
     action: z.literal("logs"),
+    sandboxId: z.string().min(1),
+  }),
+  z.object({
+    action: z.literal("health"),
     sandboxId: z.string().min(1),
   }),
   z.object({
@@ -318,6 +323,16 @@ export async function POST(request: Request) {
     if (input.action === "logs") {
       const logs = await readDevLogs(session.sandbox);
       return NextResponse.json({ logs });
+    }
+
+    if (input.action === "health") {
+      const health = await detectSandboxRuntimeError(session.sandbox);
+      return NextResponse.json({
+        ok: !health.runtimeError,
+        httpStatus: health.httpStatus,
+        runtimeError: health.runtimeError,
+        logs: health.logs,
+      });
     }
 
     if (input.action === "db") {
