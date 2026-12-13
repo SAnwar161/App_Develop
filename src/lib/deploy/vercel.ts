@@ -1,0 +1,315 @@
+import type { Sandbox } from "e2b";
+import { APP_DIR, safeRunCommand } from "@/lib/sandbox/e2b";
+
+const VERCEL_API_BASE = "https://api.vercel.com";
+
+export interface VercelFilePayload {
+  file: string;
+  data: string;
+  encoding: "base64";
+}
+
+export interface VercelProjectRef {
+  projectId: string;
+  projectName: string;
+  created: boolean;
+}
+
+export interface VercelDeploymentRef {
+  deploymentId: string;
+  deployUrl: string;
+  readyState: string;
+  inspectorUrl?: string;
+}
+
+export function isVercelConfigured(): boolean {
+  return Boolean(process.env.VERCEL_API_TOKEN);
+}
+
+function getVercelToken(): string {
+  const token = process.env.VERCEL_API_TOKEN?.trim();
+  if (!token) {
+    throw new Error("VERCEL_API_TOKEN is not configured in .env.local.");
+  }
+  return token;
+}
+
+function buildVercelUrl(pathname: string): string {
+  const teamId = process.env.VERCEL_TEAM_ID?.trim();
+  const sep = pathname.includes("?") ? "&" : "?";
+  return teamId
+    ? `${VERCEL_API_BASE}${pathname}${sep}teamId=${encodeURIComponent(teamId)}`
+    : `${VERCEL_API_BASE}${pathname}`;
+}
+
+async function vercelRequest<T>(
+  pathname: string,
+  init?: RequestInit
+): Promise<{ status: number; data: T }> {
+  const res = await fetch(buildVercelUrl(pathname), {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${getVercelToken()}`,
+      "Content-Type": "application/json",
+      ...(init?.headers ?? {}),
+    },
+  });
+
+  const text = await res.text();
+  let parsed: unknown = {};
+  try {
+    parsed = text ? JSON.parse(text) : {};
+  } catch {
+    parsed = { raw: text };
+  }
+
+  if (!res.ok) {
+    const errObj = parsed as { error?: { message?: string; code?: string } };
+    const message =
+      errObj?.error?.message || `Vercel API error (${res.status}): ${text.slice(0, 200)}`;
+    const err = new Error(message) as Error & { status?: number; code?: string };
+    err.status = res.status;
+    err.code = errObj?.error?.code;
+    throw err;
+  }
+
+  return { status: res.status, data: parsed as T };
+}
+
+function makeUserProjectName(userId: string): string {
+  const slug = userId
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "")
+    .slice(0, 12);
+  return `appforge-u-${slug || "local"}`;
+}
+
+/**
+ * Ensures a user has exactly ONE Vercel Project under which all of their apps deploy.
+ * Disables Vercel SSO Deployment Protection so each app's deployment URL is publicly reachable.
+ */
+export async function ensureUserVercelProject(
+  userId: string,
+  existingProjectId?: string | null
+): Promise<VercelProjectRef> {
+  const desiredName = makeUserProjectName(userId);
+
+  // 1. Check existing stored project ID first
+  if (existingProjectId) {
+    try {
+      const { data } = await vercelRequest<{ id: string; name: string }>(
+        `/v9/projects/${encodeURIComponent(existingProjectId)}`
+      );
+      return { projectId: data.id, projectName: data.name, created: false };
+    } catch (err) {
+      const status = (err as { status?: number }).status;
+      if (status !== 404) throw err;
+      // Deleted externally -> fall through and recreate
+    }
+  }
+
+  // 2. Check if project with desiredName already exists on Vercel
+  try {
+    const { data } = await vercelRequest<{ id: string; name: string }>(
+      `/v9/projects/${encodeURIComponent(desiredName)}`
+    );
+    return { projectId: data.id, projectName: data.name, created: false };
+  } catch (err) {
+    const status = (err as { status?: number }).status;
+    if (status !== 404) throw err;
+  }
+
+  // 3. Create ONE Vercel project for this user
+  const { data: created } = await vercelRequest<{ id: string; name: string }>(
+    `/v10/projects`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        name: desiredName,
+        framework: "nextjs",
+      }),
+    }
+  );
+
+  // Best-effort: disable SSO deployment protection so preview/app URLs load publicly
+  try {
+    await vercelRequest(`/v9/projects/${encodeURIComponent(created.id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        ssoProtection: null,
+      }),
+    });
+  } catch {
+    // Ignore on plans that don't expose ssoProtection mutation
+  }
+
+  return {
+    projectId: created.id,
+    projectName: created.name,
+    created: true,
+  };
+}
+
+/**
+ * Reads all source files from /home/user/app inside E2B as base64 payloads for Vercel v13/deployments.
+ */
+export async function collectSandboxFilesForVercel(
+  sandbox: Sandbox
+): Promise<VercelFilePayload[]> {
+  const pyScript = `
+import os, json, base64
+root = "${APP_DIR}"
+skip_dirs = {"node_modules", ".next", ".git"}
+skip_exts = (".db", ".db-journal")
+files = []
+for dirpath, dirnames, filenames in os.walk(root):
+    dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+    for f in filenames:
+        if f == "package-lock.json" or f.endswith(skip_exts) or f == ".env":
+            continue
+        full = os.path.join(dirpath, f)
+        rel = os.path.relpath(full, root).replace("\\\\", "/")
+        with open(full, "rb") as fp:
+            raw = fp.read()
+        files.append({
+            "file": rel,
+            "data": base64.b64encode(raw).decode("ascii"),
+            "encoding": "base64",
+        })
+print(json.dumps(files))
+`.trim();
+
+  const res = await safeRunCommand(
+    sandbox,
+    `python3 - <<'PY'\n${pyScript}\nPY`,
+    { cwd: "/home/user", timeoutMs: 45_000 }
+  );
+
+  if (res.exitCode !== 0 || !res.stdout.trim()) {
+    throw new Error(
+      res.stderr || "Failed to collect project files from E2B sandbox for deployment."
+    );
+  }
+
+  const parsed = JSON.parse(res.stdout.trim()) as VercelFilePayload[];
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    throw new Error("No files found in sandbox to deploy.");
+  }
+
+  return parsed;
+}
+
+/**
+ * Deploys an individual app as a standalone Vercel Deployment inside the user's single Vercel Project.
+ * Omitting `target: "production"` keeps every app independently live under its own URL inside the user's project.
+ */
+export async function deployAppToUserProject(params: {
+  vercelProjectId: string;
+  vercelProjectName: string;
+  appId: string;
+  appName: string;
+  files: VercelFilePayload[];
+  databaseUrl?: string;
+}): Promise<VercelDeploymentRef> {
+  const dbUrl = params.databaseUrl?.trim() || "file:/tmp/dev.db";
+
+  const { data } = await vercelRequest<{
+    id: string;
+    url: string;
+    readyState?: string;
+    status?: string;
+    inspectorUrl?: string;
+  }>(`/v13/deployments?skipAutoDetectionConfirmation=1`, {
+    method: "POST",
+    body: JSON.stringify({
+      name: params.vercelProjectName,
+      project: params.vercelProjectId,
+      files: params.files,
+      projectSettings: {
+        framework: "nextjs",
+        buildCommand: "npx prisma generate && next build",
+        installCommand: "npm install",
+      },
+      meta: {
+        appforgeAppId: params.appId,
+        appforgeAppName: params.appName.slice(0, 80),
+      },
+      env: {
+        DATABASE_URL: dbUrl,
+      },
+      build: {
+        env: {
+          DATABASE_URL: dbUrl,
+        },
+      },
+    }),
+  });
+
+  const deployUrl = data.url.startsWith("http")
+    ? data.url
+    : `https://${data.url}`;
+
+  return {
+    deploymentId: data.id,
+    deployUrl,
+    readyState: data.readyState || data.status || "QUEUED",
+    inspectorUrl: data.inspectorUrl,
+  };
+}
+
+export async function getVercelDeploymentStatus(
+  deploymentId: string
+): Promise<VercelDeploymentRef & { errorMessage?: string }> {
+  const { data } = await vercelRequest<{
+    id: string;
+    url: string;
+    readyState?: string;
+    status?: string;
+    inspectorUrl?: string;
+    errorMessage?: string;
+  }>(`/v13/deployments/${encodeURIComponent(deploymentId)}`);
+
+  const deployUrl = data.url.startsWith("http")
+    ? data.url
+    : `https://${data.url}`;
+
+  return {
+    deploymentId: data.id,
+    deployUrl,
+    readyState: data.readyState || data.status || "BUILDING",
+    inspectorUrl: data.inspectorUrl,
+    errorMessage: data.errorMessage,
+  };
+}
+
+/**
+ * Deletes a single app deployment without touching any of the user's other apps.
+ */
+export async function deleteSingleAppDeployment(
+  deploymentId: string
+): Promise<void> {
+  try {
+    await vercelRequest(`/v13/deployments/${encodeURIComponent(deploymentId)}`, {
+      method: "DELETE",
+    });
+  } catch (err) {
+    if ((err as { status?: number }).status === 404) return;
+    throw err;
+  }
+}
+
+/**
+ * Deletes the user's ONE Vercel Project and takes down ALL apps & aliases under it in a single API call.
+ */
+export async function deleteUserVercelProject(
+  vercelProjectId: string
+): Promise<void> {
+  try {
+    await vercelRequest(`/v9/projects/${encodeURIComponent(vercelProjectId)}`, {
+      method: "DELETE",
+    });
+  } catch (err) {
+    if ((err as { status?: number }).status === 404) return;
+    throw err;
+  }
+}

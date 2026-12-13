@@ -1,0 +1,24 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nextjs",
+  "functions": {
+    "src/app/api/chat/route.ts": {
+      "maxDuration": 300
+    },
+    "src/app/api/sandbox/route.ts": {
+      "maxDuration": 300
+    },
+    "src/app/api/deploy/route.ts": {
+      "maxDuration": 120
+    },
+    "src/app/api/sandbox/export/route.ts": {
+      "maxDuration": 60
+    }
+  },
+  "crons": [
+    {
+      "path": "/api/admin/cleanup-trials",
+      "schedule": "0 3 * * *"
+    }
+  ]
+}

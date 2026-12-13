@@ -1,0 +1,321 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import {
+  commitCheckpoint,
+  connectExistingSandbox,
+  getGitHistory,
+  getOrCreateSandbox,
+  isE2BConfigured,
+  listAppFiles,
+  readAppFile,
+  readDevLogs,
+  rollbackToCommit,
+  safeRunCommand,
+  startOrRestartDevServer,
+  writeAppFile,
+} from "@/lib/sandbox/e2b";
+import { saveProjectSnapshot } from "@/lib/sandbox/snapshot";
+import { createServerSupabaseClient } from "@/lib/supabase/server";
+
+export const maxDuration = 300;
+
+const sandboxActionSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("boot"),
+    projectId: z.string().min(1),
+    sandboxId: z.string().nullable().optional(),
+    snapshotKey: z.string().nullable().optional(),
+  }),
+  z.object({
+    action: z.literal("files"),
+    sandboxId: z.string().min(1),
+  }),
+  z.object({
+    action: z.literal("read"),
+    sandboxId: z.string().min(1),
+    path: z.string().min(1),
+  }),
+  z.object({
+    action: z.literal("write"),
+    projectId: z.string().min(1),
+    sandboxId: z.string().min(1),
+    path: z.string().min(1),
+    content: z.string(),
+  }),
+  z.object({
+    action: z.literal("history"),
+    sandboxId: z.string().min(1),
+  }),
+  z.object({
+    action: z.literal("undo"),
+    projectId: z.string().min(1),
+    sandboxId: z.string().min(1),
+    commitHash: z.string().optional(),
+  }),
+  z.object({
+    action: z.literal("snapshot"),
+    projectId: z.string().min(1),
+    sandboxId: z.string().min(1),
+  }),
+  z.object({
+    action: z.literal("logs"),
+    sandboxId: z.string().min(1),
+  }),
+  z.object({
+    action: z.literal("restart"),
+    sandboxId: z.string().min(1),
+  }),
+]);
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function getAuthedUserId() {
+  const supabase = await createServerSupabaseClient();
+  if (!supabase) return { supabase: null, userId: null };
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  return { supabase, userId: user?.id ?? null };
+}
+
+export async function POST(request: Request) {
+  if (!isE2BConfigured()) {
+    return NextResponse.json(
+      { error: "E2B_API_KEY is not configured in .env.local." },
+      { status: 400 }
+    );
+  }
+
+  try {
+    const body = await request.json();
+    const parsed = sandboxActionSchema.safeParse(body);
+
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: "Invalid sandbox request payload." },
+        { status: 400 }
+      );
+    }
+
+    const input = parsed.data;
+
+    if (input.action === "boot") {
+      let resolvedSnapshotKey = input.snapshotKey ?? null;
+      const isUuid = UUID_REGEX.test(input.projectId);
+      const { supabase, userId } = isUuid
+        ? await getAuthedUserId()
+        : { supabase: null, userId: null };
+
+      if (supabase && userId && isUuid && !resolvedSnapshotKey) {
+        const { data: proj } = await supabase
+          .from("projects")
+          .select("snapshot_key")
+          .eq("id", input.projectId)
+          .eq("user_id", userId)
+          .single();
+        if (proj?.snapshot_key) {
+          resolvedSnapshotKey = proj.snapshot_key;
+        }
+      }
+
+      const session = await getOrCreateSandbox(
+        input.projectId,
+        input.sandboxId,
+        resolvedSnapshotKey
+      );
+
+      if (supabase && userId && isUuid) {
+        await supabase
+          .from("projects")
+          .update({
+            sandbox_id: session.sandboxId,
+            preview_url: session.previewUrl,
+            status: "ready",
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", input.projectId)
+          .eq("user_id", userId);
+      }
+
+      const [files, logs, history] = await Promise.all([
+        listAppFiles(session.sandbox),
+        readDevLogs(session.sandbox),
+        getGitHistory(session.sandbox),
+      ]);
+
+      return NextResponse.json({
+        sandboxId: session.sandboxId,
+        previewUrl: session.previewUrl,
+        restoredFromSnapshot: Boolean(session.restoredFromSnapshot),
+        files,
+        logs,
+        history,
+      });
+    }
+
+    const session = await connectExistingSandbox(input.sandboxId);
+    if (!session) {
+      return NextResponse.json(
+        {
+          error:
+            "Sandbox expired or unreachable. Click Retry Sandbox Boot to restore from snapshot.",
+        },
+        { status: 404 }
+      );
+    }
+
+    if (input.action === "files") {
+      const files = await listAppFiles(session.sandbox);
+      return NextResponse.json({ files });
+    }
+
+    if (input.action === "read") {
+      const content = await readAppFile(session.sandbox, input.path);
+      return NextResponse.json({ path: input.path, content });
+    }
+
+    if (input.action === "write") {
+      await writeAppFile(session.sandbox, input.path, input.content);
+
+      if (input.path.endsWith("schema.prisma")) {
+        await safeRunCommand(
+          session.sandbox,
+          "npx prisma db push --accept-data-loss && npx prisma generate",
+          { timeoutMs: 60_000 }
+        );
+        await startOrRestartDevServer(session.sandbox);
+      }
+
+      const commitHash = await commitCheckpoint(
+        session.sandbox,
+        `edit ${input.path}`
+      );
+      const history = await getGitHistory(session.sandbox);
+
+      let snapshotSaved = false;
+      if (UUID_REGEX.test(input.projectId)) {
+        const { userId } = await getAuthedUserId();
+        if (userId) {
+          const snap = await saveProjectSnapshot(
+            session.sandbox,
+            userId,
+            input.projectId
+          );
+          snapshotSaved = Boolean(snap);
+        }
+      }
+
+      return NextResponse.json({
+        ok: true,
+        path: input.path,
+        commitHash,
+        history,
+        snapshotSaved,
+      });
+    }
+
+    if (input.action === "history") {
+      const history = await getGitHistory(session.sandbox);
+      return NextResponse.json({ history });
+    }
+
+    if (input.action === "undo") {
+      const result = await rollbackToCommit(session.sandbox, input.commitHash);
+      if (!result.ok) {
+        return NextResponse.json(
+          { error: result.error || "Rollback failed." },
+          { status: 400 }
+        );
+      }
+
+      const [files, history, logs] = await Promise.all([
+        listAppFiles(session.sandbox),
+        getGitHistory(session.sandbox),
+        readDevLogs(session.sandbox),
+      ]);
+
+      let snapshotSaved = false;
+      if (UUID_REGEX.test(input.projectId)) {
+        const { userId } = await getAuthedUserId();
+        if (userId) {
+          const snap = await saveProjectSnapshot(
+            session.sandbox,
+            userId,
+            input.projectId
+          );
+          snapshotSaved = Boolean(snap);
+        }
+      }
+
+      return NextResponse.json({
+        ok: true,
+        commitHash: result.commitHash,
+        files,
+        history,
+        logs,
+        previewUrl: session.previewUrl,
+        snapshotSaved,
+      });
+    }
+
+    if (input.action === "snapshot") {
+      if (!UUID_REGEX.test(input.projectId)) {
+        return NextResponse.json(
+          {
+            error:
+              "Sign in with Supabase so your project has a cloud ID to save snapshots.",
+          },
+          { status: 400 }
+        );
+      }
+      const { userId } = await getAuthedUserId();
+      if (!userId) {
+        return NextResponse.json(
+          { error: "Sign in to save snapshots to Supabase Storage." },
+          { status: 401 }
+        );
+      }
+      const saved = await saveProjectSnapshot(
+        session.sandbox,
+        userId,
+        input.projectId
+      );
+      if (!saved) {
+        return NextResponse.json(
+          { error: "Failed to upload snapshot to Supabase Storage." },
+          { status: 500 }
+        );
+      }
+      return NextResponse.json({ ok: true, ...saved });
+    }
+
+    if (input.action === "logs") {
+      const logs = await readDevLogs(session.sandbox);
+      return NextResponse.json({ logs });
+    }
+
+    if (input.action === "restart") {
+      const ready = await startOrRestartDevServer(session.sandbox);
+      const logs = await readDevLogs(session.sandbox);
+      return NextResponse.json({
+        ready,
+        previewUrl: session.previewUrl,
+        logs,
+      });
+    }
+
+    return NextResponse.json({ error: "Unsupported action" }, { status: 400 });
+  } catch (error) {
+    console.error("Sandbox API error:", error);
+    return NextResponse.json(
+      {
+        error:
+          error instanceof Error
+            ? error.message
+            : "Failed to communicate with E2B sandbox.",
+      },
+      { status: 500 }
+    );
+  }
+}

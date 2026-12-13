@@ -1,0 +1,740 @@
+import { generateText } from "ai";
+import type { Sandbox } from "e2b";
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import {
+  extractErrorMessage,
+  parseAgentOutput,
+} from "@/lib/ai/file-parser";
+import {
+  getFallbackModels,
+  resolveModel,
+  type ResolvedModel,
+} from "@/lib/ai/models";
+import {
+  BUILDER_SYSTEM_PROMPT,
+  PLAN_ONLY_SYSTEM_PROMPT,
+} from "@/lib/ai/prompts";
+import {
+  SANDBOX_TIMEOUT_MS,
+  commitCheckpoint,
+  deleteAppFile,
+  getGitHistory,
+  getOrCreateSandbox,
+  isE2BConfigured,
+  listAppFiles,
+  readAppFile,
+  safeRunCommand,
+  startOrRestartDevServer,
+  writeAppFile,
+} from "@/lib/sandbox/e2b";
+import { saveProjectSnapshot } from "@/lib/sandbox/snapshot";
+import { createServerSupabaseClient } from "@/lib/supabase/server";
+import type { AgentToolStep, ModelChoice, TaskKind } from "@/lib/types";
+
+export const maxDuration = 300;
+
+const chatSchema = z.object({
+  projectId: z.string().default("local-default"),
+  sandboxId: z.string().nullable().optional(),
+  modelChoice: z
+    .enum(["auto", "gemini-flash", "gemini-pro", "grok-fast", "grok-pro"])
+    .default("auto"),
+  task: z.enum(["interview", "scaffold", "edit", "debug"]).default("scaffold"),
+  messages: z.array(
+    z.object({
+      role: z.enum(["user", "assistant", "system"]),
+      content: z.string(),
+    })
+  ),
+});
+
+function ndjsonLine(obj: Record<string, unknown>): Uint8Array {
+  return new TextEncoder().encode(`${JSON.stringify(obj)}\n`);
+}
+
+function truncate(text: string, max = 4000): string {
+  if (text.length <= max) return text;
+  return `${text.slice(0, max)}\n... [truncated ${text.length - max} chars]`;
+}
+
+async function buildWorkspaceContext(sandbox: Sandbox): Promise<string> {
+  const files = await listAppFiles(sandbox);
+  const priorityFiles = [
+    "prisma/schema.prisma",
+    "src/app/page.tsx",
+    ...files.filter(
+      (f) =>
+        f.startsWith("src/app/api/") &&
+        (f.endsWith(".ts") || f.endsWith(".tsx"))
+    ),
+  ];
+
+  const uniqueToRead = Array.from(new Set(priorityFiles))
+    .filter((f) => files.includes(f))
+    .slice(0, 4);
+
+  const blocks: string[] = [
+    `Files in /home/user/app:\n${files.map((f) => `- ${f}`).join("\n")}`,
+  ];
+
+  // Keep workspace context compact (~5,500 chars / ~1,400 tokens) so Groq free tier (8k TPM) stays fast
+  let totalChars = 0;
+  for (const relPath of uniqueToRead) {
+    if (totalChars > 5500) break;
+    try {
+      const content = await readAppFile(sandbox, relPath);
+      const clipped = truncate(content, 1600);
+      totalChars += clipped.length;
+      blocks.push(`--- ${relPath} ---\n${clipped}`);
+    } catch {
+      // Skip unreadable file
+    }
+  }
+
+  return blocks.join("\n\n");
+}
+
+async function isStarterPageStillUnchanged(sandbox: Sandbox): Promise<boolean> {
+  try {
+    const pageContent = await readAppFile(sandbox, "src/app/page.tsx");
+    return pageContent.includes("Your Full-Stack Sandbox Is Live");
+  } catch {
+    return true;
+  }
+}
+
+async function generateWithFailover(params: {
+  primary: ResolvedModel;
+  system: string;
+  messages: Array<{ role: "user" | "assistant" | "system"; content: string }>;
+  onSwitch: (candidate: ResolvedModel, reason: string) => void;
+}): Promise<{
+  text: string;
+  finishReason: string;
+  resolved: ResolvedModel;
+  inputTokens: number;
+  outputTokens: number;
+}> {
+  const candidates = [params.primary, ...getFallbackModels(params.primary)];
+  let lastError = "AI provider failed.";
+
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    if (i > 0) {
+      params.onSwitch(candidate, lastError);
+    }
+
+    try {
+      // Keep maxOutputTokens inside Groq Free Tier's 8,000 TPM cap while giving Gemini full 16k output
+      const maxOutputTokens = candidate.provider === "groq" ? 4500 : 16384;
+      const compactMessages = params.messages.slice(-4).map((m) => ({
+        role: m.role,
+        content: truncate(m.content, 2500),
+      }));
+
+      const res = await generateText({
+        model: candidate.model,
+        system: params.system,
+        messages: compactMessages,
+        maxOutputTokens,
+        maxRetries: 1,
+        abortSignal: AbortSignal.timeout(90_000),
+        providerOptions:
+          candidate.provider === "gemini"
+            ? {
+                google: {
+                  thinkingConfig: {
+                    thinkingBudget: 1024,
+                  },
+                },
+              }
+            : undefined,
+      });
+
+      return {
+        text: res.text,
+        finishReason: String(res.finishReason ?? "stop"),
+        resolved: candidate,
+        inputTokens: res.totalUsage?.inputTokens ?? 0,
+        outputTokens: res.totalUsage?.outputTokens ?? 0,
+      };
+    } catch (err) {
+      lastError = extractErrorMessage(err);
+      console.error(
+        `Model ${candidate.provider}/${candidate.modelId} failed:`,
+        lastError
+      );
+    }
+  }
+
+  throw new Error(lastError);
+}
+
+export async function POST(request: Request) {
+  try {
+    const body = await request.json();
+    const parsed = chatSchema.safeParse(body);
+
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: "Invalid chat request payload." },
+        { status: 400 }
+      );
+    }
+
+    const { projectId, sandboxId, modelChoice, task, messages } = parsed.data;
+    const latestUserMessage = [...messages]
+      .reverse()
+      .find((m) => m.role === "user");
+
+    const resolved = resolveModel(
+      modelChoice as ModelChoice,
+      task as TaskKind
+    );
+
+    if (!resolved) {
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(
+            ndjsonLine({
+              type: "meta",
+              provider: "demo",
+              model: "local-preview",
+            })
+          );
+          controller.enqueue(
+            ndjsonLine({
+              type: "text-delta",
+              text: "Add `GOOGLE_GENERATIVE_AI_API_KEY` or `XAI_API_KEY` / `GROQ_API_KEY` to `.env.local` to enable live AI builds.",
+            })
+          );
+          controller.enqueue(ndjsonLine({ type: "done", filesChanged: false }));
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        headers: { "Content-Type": "application/x-ndjson; charset=utf-8" },
+      });
+    }
+
+    const supabase = await createServerSupabaseClient();
+    let authedUserId: string | null = null;
+    let existingSnapshotKey: string | null = null;
+    const isUuid =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        projectId
+      );
+
+    if (supabase && isUuid) {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (user) {
+        authedUserId = user.id;
+        const { data: proj } = await supabase
+          .from("projects")
+          .select("snapshot_key")
+          .eq("id", projectId)
+          .eq("user_id", user.id)
+          .single();
+        existingSnapshotKey = proj?.snapshot_key ?? null;
+
+        if (latestUserMessage) {
+          await supabase.from("messages").insert({
+            project_id: projectId,
+            user_id: user.id,
+            role: "user",
+            content: latestUserMessage.content,
+          });
+        }
+      }
+    }
+
+    const e2bEnabled = isE2BConfigured();
+
+    const stream = new ReadableStream({
+      async start(controller) {
+        const toolTrace: AgentToolStep[] = [];
+        let totalInputTokens = 0;
+        let totalOutputTokens = 0;
+        let activeResolved: ResolvedModel = resolved;
+
+        function emitStep(step: AgentToolStep) {
+          const idx = toolTrace.findIndex((s) => s.id === step.id);
+          if (idx >= 0) toolTrace[idx] = step;
+          else toolTrace.push(step);
+          controller.enqueue(ndjsonLine({ type: "tool-step", step }));
+        }
+
+        try {
+          if (!e2bEnabled) {
+            controller.enqueue(
+              ndjsonLine({
+                type: "meta",
+                provider: resolved.provider,
+                model: resolved.modelId,
+              })
+            );
+            const planRes = await generateWithFailover({
+              primary: resolved,
+              system: PLAN_ONLY_SYSTEM_PROMPT,
+              messages,
+              onSwitch: (candidate) => {
+                controller.enqueue(
+                  ndjsonLine({
+                    type: "meta",
+                    provider: candidate.provider,
+                    model: candidate.modelId,
+                  })
+                );
+              },
+            });
+            controller.enqueue(
+              ndjsonLine({ type: "text-delta", text: planRes.text })
+            );
+            controller.enqueue(ndjsonLine({ type: "done", filesChanged: false }));
+            controller.close();
+            return;
+          }
+
+          // 1. Connect / boot E2B sandbox
+          controller.enqueue(
+            ndjsonLine({
+              type: "status",
+              message: "Connecting to E2B Cloud Sandbox...",
+            })
+          );
+          const activeSandboxSession = await getOrCreateSandbox(
+            projectId,
+            sandboxId,
+            existingSnapshotKey
+          );
+          const { sandbox } = activeSandboxSession;
+          await sandbox.setTimeout(SANDBOX_TIMEOUT_MS).catch(() => {});
+
+          controller.enqueue(
+            ndjsonLine({
+              type: "meta",
+              provider: activeResolved.provider,
+              model: activeResolved.modelId,
+              sandboxId: activeSandboxSession.sandboxId,
+              previewUrl: activeSandboxSession.previewUrl,
+            })
+          );
+
+          // 2. Read compact workspace context
+          const ctxStepId = `ctx-${Date.now()}`;
+          emitStep({
+            id: ctxStepId,
+            toolName: "read_context",
+            label: "Reading current workspace files",
+            status: "running",
+          });
+          let workspaceContext = await buildWorkspaceContext(sandbox);
+          emitStep({
+            id: ctxStepId,
+            toolName: "read_context",
+            label: "Loaded workspace context",
+            status: "done",
+          });
+
+          let filesChanged = false;
+          let prismaChanged = false;
+          let finalSummary = "";
+          const writtenFilePaths = new Set<string>();
+
+          const applyParsedOutput = async (rawText: string) => {
+            const parsedOut = parseAgentOutput(rawText);
+            if (parsedOut.summary) {
+              finalSummary = parsedOut.summary;
+            }
+
+            for (const delPath of parsedOut.deletes) {
+              const delId = `del-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+              emitStep({
+                id: delId,
+                toolName: "delete_file",
+                label: `Deleting ${delPath}`,
+                status: "running",
+              });
+              try {
+                await deleteAppFile(sandbox, delPath);
+                filesChanged = true;
+                emitStep({
+                  id: delId,
+                  toolName: "delete_file",
+                  label: `Deleted ${delPath}`,
+                  status: "done",
+                });
+              } catch {
+                emitStep({
+                  id: delId,
+                  toolName: "delete_file",
+                  label: `Skipped ${delPath} (not found)`,
+                  status: "done",
+                });
+              }
+            }
+
+            for (const file of parsedOut.writes) {
+              const writeId = `w-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+              emitStep({
+                id: writeId,
+                toolName: "write_file",
+                label: `Writing ${file.path}`,
+                status: "running",
+              });
+              await writeAppFile(sandbox, file.path, file.content);
+              filesChanged = true;
+              writtenFilePaths.add(file.path);
+              if (
+                file.path.endsWith("schema.prisma") ||
+                file.path.endsWith("package.json")
+              ) {
+                prismaChanged = true;
+              }
+              emitStep({
+                id: writeId,
+                toolName: "write_file",
+                label: `Wrote ${file.path}`,
+                status: "done",
+              });
+            }
+
+            return parsedOut;
+          };
+
+          // 3. Autonomous Multi-Pass Code Generation
+          // Automatically continues if output was truncated OR if src/app/page.tsx is still the starter placeholder!
+          const conversationHistory = messages.slice(-8);
+          let passMessages = [...conversationHistory];
+
+          for (let pass = 1; pass <= 3; pass++) {
+            await sandbox.setTimeout(SANDBOX_TIMEOUT_MS).catch(() => {});
+            const genStepId = `gen-${pass}-${Date.now()}`;
+            emitStep({
+              id: genStepId,
+              toolName: "generate_code",
+              label:
+                pass === 1
+                  ? `Generating full-stack code with ${activeResolved.provider} (${activeResolved.modelId})`
+                  : `Continuing build (pass ${pass}) — finishing UI & remaining files...`,
+              status: "running",
+            });
+
+            const genResult = await generateWithFailover({
+              primary: activeResolved,
+              system: `${BUILDER_SYSTEM_PROMPT}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${workspaceContext}`,
+              messages: passMessages,
+              onSwitch: (candidate, reason) => {
+                activeResolved = candidate;
+                emitStep({
+                  id: genStepId,
+                  toolName: "generate_code",
+                  label: `Switching to ${candidate.provider} (${candidate.modelId})`,
+                  status: "running",
+                  detail: truncate(reason, 160),
+                });
+                controller.enqueue(
+                  ndjsonLine({
+                    type: "meta",
+                    provider: candidate.provider,
+                    model: candidate.modelId,
+                    sandboxId: activeSandboxSession.sandboxId,
+                    previewUrl: activeSandboxSession.previewUrl,
+                  })
+                );
+              },
+            });
+
+            activeResolved = genResult.resolved;
+            totalInputTokens += genResult.inputTokens;
+            totalOutputTokens += genResult.outputTokens;
+
+            emitStep({
+              id: genStepId,
+              toolName: "generate_code",
+              label:
+                pass === 1
+                  ? `Generated code with ${activeResolved.provider} (${activeResolved.modelId})`
+                  : `Completed continuation pass ${pass}`,
+              status: "done",
+            });
+
+            const parsedOut = await applyParsedOutput(genResult.text);
+            const stillStarterPage = await isStarterPageStillUnchanged(sandbox);
+            const needsContinuation =
+              genResult.finishReason === "length" ||
+              parsedOut.hasIncompleteTag ||
+              (filesChanged && stillStarterPage);
+
+            if (!needsContinuation || pass === 3) {
+              break;
+            }
+
+            // Automatically continue without waiting for the user!
+            workspaceContext = await buildWorkspaceContext(sandbox);
+            const writtenList = Array.from(writtenFilePaths).join(", ");
+            const missingHint = parsedOut.incompletePath
+              ? `File \`${parsedOut.incompletePath}\` was cut off mid-output.`
+              : "";
+            const pageHint = stillStarterPage
+              ? "`src/app/page.tsx` is still the starter splash page — you MUST write `src/app/page.tsx` and its client UI component now so the working app renders on `/`!"
+              : "";
+
+            passMessages = [
+              ...conversationHistory,
+              {
+                role: "user",
+                content: `You already wrote these files: ${writtenList || "none"}.
+${missingHint}
+${pageHint}
+Do NOT rewrite files that are already complete. Output ONLY the remaining/missing \`<appforge_file path="...">...</appforge_file>\` blocks to finish the working app, plus a brief 2-sentence summary.`,
+              },
+            ];
+          }
+
+          // 4. Deterministic Verify & Self-Heal Loop (up to 2 automatic fix cycles)
+          if (filesChanged) {
+            for (let attempt = 1; attempt <= 3; attempt++) {
+              await sandbox.setTimeout(SANDBOX_TIMEOUT_MS).catch(() => {});
+
+              const verifyId = `verify-${attempt}-${Date.now()}`;
+              const verifyCmd = prismaChanged
+                ? "rm -rf .next/types && npx prisma db push --accept-data-loss && npx prisma generate && npx tsc --noEmit"
+                : "rm -rf .next/types && npx tsc --noEmit";
+
+              emitStep({
+                id: verifyId,
+                toolName: "run_command",
+                label:
+                  attempt === 1
+                    ? prismaChanged
+                      ? "Syncing Prisma SQLite DB & typechecking..."
+                      : "Running TypeScript check..."
+                    : `Re-verifying build (fix pass ${attempt - 1})...`,
+                status: "running",
+              });
+
+              const verifyRes = await safeRunCommand(sandbox, verifyCmd, {
+                timeoutMs: 90_000,
+              });
+
+              if (verifyRes.exitCode === 0) {
+                emitStep({
+                  id: verifyId,
+                  toolName: "run_command",
+                  label: prismaChanged
+                    ? "Prisma DB synced & TypeScript check passed"
+                    : "TypeScript check passed",
+                  status: "done",
+                });
+                break;
+              }
+
+              const errOutput = truncate(
+                `${verifyRes.stderr}\n${verifyRes.stdout}`.trim(),
+                3500
+              );
+
+              emitStep({
+                id: verifyId,
+                toolName: "run_command",
+                label: `Build check found errors (attempt ${attempt}/3)`,
+                status: "error",
+                detail: truncate(errOutput, 260),
+              });
+
+              if (attempt === 3) break;
+
+              const fixId = `fix-${attempt}-${Date.now()}`;
+              emitStep({
+                id: fixId,
+                toolName: "auto_fix",
+                label: `Auto-fixing errors with ${activeResolved.provider}...`,
+                status: "running",
+              });
+
+              const updatedContext = await buildWorkspaceContext(sandbox);
+              const fixResult = await generateWithFailover({
+                primary: activeResolved,
+                system: `${BUILDER_SYSTEM_PROMPT}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedContext}`,
+                messages: [
+                  ...conversationHistory,
+                  {
+                    role: "user",
+                    content: `The verification command \`${verifyCmd}\` failed with:\n\n${errOutput}\n\nFix ALL errors and output ONLY the corrected \`<appforge_file path="...">...</appforge_file>\` (and any \`<appforge_delete />\`) blocks.`,
+                  },
+                ],
+                onSwitch: (candidate) => {
+                  activeResolved = candidate;
+                },
+              });
+
+              activeResolved = fixResult.resolved;
+              totalInputTokens += fixResult.inputTokens;
+              totalOutputTokens += fixResult.outputTokens;
+
+              emitStep({
+                id: fixId,
+                toolName: "auto_fix",
+                label: `Applied auto-fix pass ${attempt}`,
+                status: "done",
+              });
+
+              await applyParsedOutput(fixResult.text);
+            }
+          }
+
+          // 5. Restart dev server, smoke-check '/', commit Git checkpoint, save Supabase snapshot
+          let updatedFiles: string[] | undefined;
+          let commitHash: string | null = null;
+          let history: Awaited<ReturnType<typeof getGitHistory>> | undefined;
+          let snapshotSaved = false;
+
+          if (filesChanged) {
+            const restartId = `restart-${Date.now()}`;
+            emitStep({
+              id: restartId,
+              toolName: "restart_server",
+              label: prismaChanged
+                ? "Restarting Next.js server with updated Prisma schema..."
+                : "Verifying live preview server...",
+              status: "running",
+            });
+
+            if (prismaChanged) {
+              await startOrRestartDevServer(sandbox);
+            } else {
+              const probe = await safeRunCommand(
+                sandbox,
+                `curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:3000 || echo "000"`,
+                { cwd: "/home/user", timeoutMs: 10_000 }
+              );
+              if (probe.stdout.trim() === "000") {
+                await startOrRestartDevServer(sandbox);
+              }
+            }
+
+            // Live runtime smoke-check on "/" to catch 500s cleanly
+            const smoke = await safeRunCommand(
+              sandbox,
+              `curl -s -o /tmp/smoke.html -w "%{http_code}" http://127.0.0.1:3000/ || echo "000"`,
+              { cwd: "/home/user", timeoutMs: 15_000 }
+            );
+            const httpCode = smoke.stdout.trim();
+
+            emitStep({
+              id: restartId,
+              toolName: "restart_server",
+              label:
+                httpCode === "200"
+                  ? "Live preview verified (HTTP 200)"
+                  : `Live preview server ready (HTTP ${httpCode})`,
+              status: httpCode === "200" ? "done" : "error",
+            });
+
+            commitHash = await commitCheckpoint(
+              sandbox,
+              latestUserMessage?.content.slice(0, 60) || "ai build"
+            );
+            [updatedFiles, history] = await Promise.all([
+              listAppFiles(sandbox),
+              getGitHistory(sandbox),
+            ]);
+
+            if (authedUserId && isUuid) {
+              controller.enqueue(
+                ndjsonLine({
+                  type: "status",
+                  message: "Saving cloud snapshot to Supabase Storage...",
+                })
+              );
+              const snap = await saveProjectSnapshot(
+                sandbox,
+                authedUserId,
+                projectId
+              );
+              snapshotSaved = Boolean(snap);
+            }
+          }
+
+          const assistantReply =
+            finalSummary ||
+            "Your full-stack Next.js + Prisma app has been built and synced to the Live Preview!";
+
+          controller.enqueue(
+            ndjsonLine({ type: "text-delta", text: assistantReply })
+          );
+
+          if (supabase && authedUserId && isUuid) {
+            const totalTokens = totalInputTokens + totalOutputTokens;
+            const creditsUsed = Math.max(1, Math.ceil(totalTokens / 250));
+
+            await supabase.from("messages").insert({
+              project_id: projectId,
+              user_id: authedUserId,
+              role: "assistant",
+              content: assistantReply,
+              provider_used: activeResolved.provider,
+              model_used: activeResolved.modelId,
+              tool_calls_json: toolTrace,
+              git_commit: commitHash,
+            });
+
+            await supabase.from("credit_ledger").insert({
+              user_id: authedUserId,
+              project_id: projectId,
+              provider: activeResolved.provider,
+              model: activeResolved.modelId,
+              input_tokens: totalInputTokens,
+              output_tokens: totalOutputTokens,
+              credits_delta: -creditsUsed,
+            });
+
+            await supabase
+              .from("projects")
+              .update({
+                sandbox_id: activeSandboxSession.sandboxId,
+                preview_url: activeSandboxSession.previewUrl,
+                status: "ready",
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", projectId);
+          }
+
+          controller.enqueue(
+            ndjsonLine({
+              type: "done",
+              sandboxId: activeSandboxSession.sandboxId,
+              previewUrl: activeSandboxSession.previewUrl,
+              filesChanged,
+              files: updatedFiles,
+              history,
+              commitHash,
+              snapshotSaved,
+            })
+          );
+          controller.close();
+        } catch (err) {
+          const message = extractErrorMessage(err);
+          console.error("Agent stream error:", message);
+          controller.enqueue(ndjsonLine({ type: "error", message }));
+          controller.close();
+        }
+      },
+    });
+
+    return new Response(stream, {
+      headers: {
+        "Content-Type": "application/x-ndjson; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+      },
+    });
+  } catch (error) {
+    const message = extractErrorMessage(error);
+    console.error("Chat API error:", message);
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}

@@ -1,0 +1,1953 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+  AlertCircle,
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  Cloud,
+  Code2,
+  Cpu,
+  Download,
+  ExternalLink,
+  Eye,
+  FileCode2,
+  Globe,
+  History,
+  Loader2,
+  Monitor,
+  RefreshCw,
+  Rocket,
+  RotateCcw,
+  Save,
+  Send,
+  Server,
+  Smartphone,
+  Sparkles,
+  Tablet,
+  Terminal,
+  Trash2,
+  Wrench,
+} from "lucide-react";
+import { MODEL_OPTIONS } from "@/lib/ai/models";
+import { STARTER_WORKSPACE_FILES } from "@/lib/starter-files";
+import type {
+  AgentToolStep,
+  ChatMessage,
+  GitCheckpoint,
+  InterviewQuestion,
+  ModelChoice,
+  TaskKind,
+} from "@/lib/types";
+
+interface WorkspaceIDEProps {
+  projectId: string;
+  initialName: string;
+  initialPrompt: string;
+  initialModelChoice: ModelChoice;
+  initialMessages?: ChatMessage[];
+  initialSandboxId?: string | null;
+  initialPreviewUrl?: string | null;
+  initialSnapshotKey?: string | null;
+  initialDeployUrl?: string | null;
+  initialDeploymentId?: string | null;
+  initialVercelProjectName?: string | null;
+  e2bEnabled: boolean;
+  vercelEnabled: boolean;
+}
+
+type RightTab = "preview" | "code" | "logs";
+type ViewportSize = "desktop" | "tablet" | "mobile";
+type SandboxState = "idle" | "booting" | "ready" | "error";
+
+export function WorkspaceIDE({
+  projectId,
+  initialName,
+  initialPrompt,
+  initialModelChoice,
+  initialMessages = [],
+  initialSandboxId = null,
+  initialPreviewUrl = null,
+  initialSnapshotKey = null,
+  initialDeployUrl = null,
+  initialDeploymentId = null,
+  initialVercelProjectName = null,
+  e2bEnabled,
+  vercelEnabled,
+}: WorkspaceIDEProps) {
+  const router = useRouter();
+  const [projectName, setProjectName] = useState(initialName);
+  const [showDeleteMenu, setShowDeleteMenu] = useState(false);
+  const [deletingProject, setDeletingProject] = useState(false);
+  const [modelChoice, setModelChoice] =
+    useState<ModelChoice>(initialModelChoice);
+  const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
+  const [input, setInput] = useState("");
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [agentStatus, setAgentStatus] = useState<string | null>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
+
+  // Clarifying interview state
+  const [interviewLoading, setInterviewLoading] = useState(false);
+  const [questions, setQuestions] = useState<InterviewQuestion[]>([]);
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [interviewDone, setInterviewDone] = useState(
+    initialMessages.length > 0 || !initialPrompt
+  );
+
+  // Live E2B Sandbox state
+  const [sandboxState, setSandboxState] = useState<SandboxState>(
+    initialPreviewUrl ? "ready" : "idle"
+  );
+  const [sandboxId, setSandboxId] = useState<string | null>(initialSandboxId);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(initialPreviewUrl);
+  const [sandboxError, setSandboxError] = useState<string | null>(null);
+  const [iframeKey, setIframeKey] = useState(0);
+  const [restartingServer, setRestartingServer] = useState(false);
+
+  // Phase 3: Snapshots, Git History & Live Code Editor
+  const [history, setHistory] = useState<GitCheckpoint[]>([]);
+  const [showHistoryMenu, setShowHistoryMenu] = useState(false);
+  const [undoLoading, setUndoLoading] = useState(false);
+  const [snapshotSaving, setSnapshotSaving] = useState(false);
+  const [lastSnapshotSaved, setLastSnapshotSaved] = useState(
+    Boolean(initialSnapshotKey)
+  );
+  const [exportingZip, setExportingZip] = useState(false);
+
+  // Phase 4: 1-Vercel-Project-per-User deployment state
+  const [showDeployMenu, setShowDeployMenu] = useState(false);
+  const [deploying, setDeploying] = useState(false);
+  const [unpublishing, setUnpublishing] = useState(false);
+  const [deployUrl, setDeployUrl] = useState<string | null>(initialDeployUrl);
+  const [deploymentId, setDeploymentId] = useState<string | null>(
+    initialDeploymentId
+  );
+  const [vercelProjectName, setVercelProjectName] = useState<string | null>(
+    initialVercelProjectName
+  );
+  const [deployReadyState, setDeployReadyState] = useState<string | null>(
+    initialDeployUrl ? "READY" : null
+  );
+  const [deployInspectorUrl, setDeployInspectorUrl] = useState<string | null>(
+    null
+  );
+  const [deployError, setDeployError] = useState<string | null>(null);
+
+  // Right pane tabs & live code editor
+  const [activeTab, setActiveTab] = useState<RightTab>("preview");
+  const [viewport, setViewport] = useState<ViewportSize>("desktop");
+  const [liveFiles, setLiveFiles] = useState<string[]>(
+    STARTER_WORKSPACE_FILES.map((f) => f.path)
+  );
+  const [selectedFilePath, setSelectedFilePath] = useState(
+    STARTER_WORKSPACE_FILES[0].path
+  );
+  const [savedFileContent, setSavedFileContent] = useState(
+    STARTER_WORKSPACE_FILES[0].content
+  );
+  const [draftFileContent, setDraftFileContent] = useState(
+    STARTER_WORKSPACE_FILES[0].content
+  );
+  const [loadingFile, setLoadingFile] = useState(false);
+  const [savingFile, setSavingFile] = useState(false);
+
+  const [logs, setLogs] = useState<string[]>([
+    "[studio] Workspace initialized (Phase 3 — Snapshots, Live Editor, Undo & ZIP Export)",
+  ]);
+  const [devLogs, setDevLogs] = useState<string[]>([]);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const chatEndRef = useRef<HTMLDivElement>(null);
+  const chatScrollRef = useRef<HTMLDivElement>(null);
+  const interviewStartedRef = useRef(false);
+  const sandboxBootStartedRef = useRef(false);
+
+  const isFileDirty = draftFileContent !== savedFileContent;
+
+  const showToast = useCallback((text: string) => {
+    setToast(text);
+    setTimeout(() => setToast(null), 3500);
+  }, []);
+
+  const appendLog = useCallback((line: string) => {
+    setLogs((prev) => [...prev, `[${new Date().toLocaleTimeString()}] ${line}`]);
+  }, []);
+
+  // Keep the interview panel scrolled to the top when questions appear;
+  // only auto-scroll to bottom once chat messages start streaming.
+  useEffect(() => {
+    if (messages.length === 0) {
+      chatScrollRef.current?.scrollTo({ top: 0 });
+      return;
+    }
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, agentStatus]);
+
+  useEffect(() => {
+    if (questions.length > 0 && messages.length === 0) {
+      chatScrollRef.current?.scrollTo({ top: 0 });
+    }
+  }, [questions.length, messages.length]);
+
+  const fetchSandboxFile = useCallback(
+    async (activeSandboxId: string, filePath: string) => {
+      setSelectedFilePath(filePath);
+      setLoadingFile(true);
+      try {
+        const res = await fetch("/api/sandbox", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "read",
+            sandboxId: activeSandboxId,
+            path: filePath,
+          }),
+        });
+        const data = await res.json();
+        if (res.ok && typeof data.content === "string") {
+          setSavedFileContent(data.content);
+          setDraftFileContent(data.content);
+        } else {
+          const errText = `// Unable to read ${filePath}: ${data.error || "error"}`;
+          setSavedFileContent(errText);
+          setDraftFileContent(errText);
+        }
+      } catch {
+        const errText = `// Network error reading ${filePath}`;
+        setSavedFileContent(errText);
+        setDraftFileContent(errText);
+      } finally {
+        setLoadingFile(false);
+      }
+    },
+    []
+  );
+
+  const refreshSandboxLogs = useCallback(async (activeSandboxId: string) => {
+    try {
+      const res = await fetch("/api/sandbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "logs", sandboxId: activeSandboxId }),
+      });
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.logs)) {
+        setDevLogs(data.logs);
+      }
+    } catch {
+      // Ignore transient log polling error
+    }
+  }, []);
+
+  const bootSandbox = useCallback(
+    async (forceNew = false) => {
+      if (!e2bEnabled) return;
+      setSandboxState("booting");
+      setSandboxError(null);
+      appendLog(
+        initialSnapshotKey
+          ? "Booting E2B Sandbox and restoring saved Supabase cloud snapshot..."
+          : "Booting E2B Cloud Sandbox (installing Next.js + Tailwind + Prisma on first boot)..."
+      );
+
+      let storedId: string | null = forceNew ? null : sandboxId;
+      if (!storedId && !forceNew) {
+        try {
+          storedId = sessionStorage.getItem(`sandbox:${projectId}`);
+        } catch {
+          storedId = null;
+        }
+      }
+
+      try {
+        const res = await fetch("/api/sandbox", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "boot",
+            projectId,
+            sandboxId: storedId,
+            snapshotKey: initialSnapshotKey,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Failed to boot E2B sandbox");
+        }
+
+        setSandboxId(data.sandboxId);
+        setPreviewUrl(data.previewUrl);
+        setSandboxState("ready");
+        setIframeKey((k) => k + 1);
+
+        try {
+          sessionStorage.setItem(`sandbox:${projectId}`, data.sandboxId);
+        } catch {
+          // Ignore storage quota issues
+        }
+
+        if (Array.isArray(data.files) && data.files.length > 0) {
+          setLiveFiles(data.files);
+          const preferred =
+            data.files.find((f: string) => f === "src/app/page.tsx") ||
+            data.files[0];
+          fetchSandboxFile(data.sandboxId, preferred);
+        }
+        if (Array.isArray(data.logs)) {
+          setDevLogs(data.logs);
+        }
+        if (Array.isArray(data.history)) {
+          setHistory(data.history);
+        }
+
+        if (data.restoredFromSnapshot) {
+          appendLog("Restored code, SQLite database & Git history from Supabase snapshot!");
+          showToast("Restored project from Supabase cloud snapshot.");
+        } else {
+          appendLog(`E2B Sandbox online: ${data.previewUrl}`);
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : "Failed to start E2B sandbox.";
+        setSandboxState("error");
+        setSandboxError(msg);
+        appendLog(`Sandbox error: ${msg}`);
+      }
+    },
+    [
+      appendLog,
+      e2bEnabled,
+      fetchSandboxFile,
+      initialSnapshotKey,
+      projectId,
+      sandboxId,
+      showToast,
+    ]
+  );
+
+  // Auto-boot E2B sandbox on mount
+  useEffect(() => {
+    if (!e2bEnabled || sandboxBootStartedRef.current) return;
+    sandboxBootStartedRef.current = true;
+    bootSandbox(false);
+  }, [bootSandbox, e2bEnabled]);
+
+  // Run clarifying interview automatically for brand-new projects
+  useEffect(() => {
+    if (interviewDone || !initialPrompt || interviewStartedRef.current) return;
+    interviewStartedRef.current = true;
+
+    async function fetchInterview() {
+      setInterviewLoading(true);
+      appendLog("Generating clarifying interview questions...");
+      try {
+        const res = await fetch("/api/interview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            prompt: initialPrompt,
+            modelChoice: initialModelChoice,
+          }),
+        });
+        const data = await res.json();
+        if (res.ok && Array.isArray(data.questions)) {
+          if (data.appName) setProjectName(data.appName);
+          setQuestions(data.questions);
+          appendLog(
+            `Interview ready via ${data.providerUsed ?? "router"} (${data.modelUsed ?? "default"})`
+          );
+        } else {
+          setInterviewDone(true);
+        }
+      } catch {
+        setInterviewDone(true);
+      } finally {
+        setInterviewLoading(false);
+      }
+    }
+
+    fetchInterview();
+  }, [appendLog, initialModelChoice, initialPrompt, interviewDone]);
+
+  const handleSaveCurrentFile = useCallback(async () => {
+    if (!sandboxId || !isFileDirty || savingFile) return;
+    setSavingFile(true);
+    appendLog(`Saving manual edits to ${selectedFilePath}...`);
+    try {
+      const res = await fetch("/api/sandbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "write",
+          projectId,
+          sandboxId,
+          path: selectedFilePath,
+          content: draftFileContent,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to save file");
+      }
+      setSavedFileContent(draftFileContent);
+      if (Array.isArray(data.history)) setHistory(data.history);
+      if (data.snapshotSaved) setLastSnapshotSaved(true);
+      setIframeKey((k) => k + 1);
+      appendLog(
+        `Saved ${selectedFilePath}${data.commitHash ? ` (git ${data.commitHash})` : ""}.`
+      );
+      showToast(`Saved ${selectedFilePath} & refreshed preview.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to save file.";
+      appendLog(`Save error: ${msg}`);
+      showToast(msg);
+    } finally {
+      setSavingFile(false);
+    }
+  }, [
+    appendLog,
+    draftFileContent,
+    isFileDirty,
+    projectId,
+    sandboxId,
+    savingFile,
+    selectedFilePath,
+    showToast,
+  ]);
+
+  async function handleUndo(commitHash?: string) {
+    if (!sandboxId || undoLoading) return;
+    setUndoLoading(true);
+    setShowHistoryMenu(false);
+    appendLog(
+      commitHash
+        ? `Rolling back sandbox to commit ${commitHash}...`
+        : "Undoing last change via Git checkpoint..."
+    );
+    try {
+      const res = await fetch("/api/sandbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "undo",
+          projectId,
+          sandboxId,
+          commitHash,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Rollback failed");
+      }
+      if (Array.isArray(data.files) && data.files.length > 0) {
+        setLiveFiles(data.files);
+        const target = data.files.includes(selectedFilePath)
+          ? selectedFilePath
+          : data.files[0];
+        fetchSandboxFile(sandboxId, target);
+      }
+      if (Array.isArray(data.history)) setHistory(data.history);
+      if (Array.isArray(data.logs)) setDevLogs(data.logs);
+      if (data.snapshotSaved) setLastSnapshotSaved(true);
+      setIframeKey((k) => k + 1);
+      appendLog(`Rolled back to commit ${data.commitHash}.`);
+      showToast(`Restored checkpoint ${data.commitHash}.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Undo failed.";
+      appendLog(`Undo error: ${msg}`);
+      showToast(msg);
+    } finally {
+      setUndoLoading(false);
+    }
+  }
+
+  async function handleManualSnapshot() {
+    if (!sandboxId || snapshotSaving) return;
+    setSnapshotSaving(true);
+    appendLog("Uploading snapshot archive to Supabase Storage...");
+    try {
+      const res = await fetch("/api/sandbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "snapshot",
+          projectId,
+          sandboxId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Snapshot failed");
+      }
+      setLastSnapshotSaved(true);
+      const kb = Math.max(1, Math.round((data.bytes ?? 0) / 1024));
+      appendLog(`Cloud snapshot saved (${kb} KB) to Supabase Storage.`);
+      showToast(`Saved cloud snapshot (${kb} KB).`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Snapshot failed.";
+      appendLog(`Snapshot error: ${msg}`);
+      showToast(msg);
+    } finally {
+      setSnapshotSaving(false);
+    }
+  }
+
+  async function handleDeployToVercel() {
+    if (!sandboxId || deploying) return;
+    if (!vercelEnabled) {
+      showToast("Add VERCEL_API_TOKEN to .env.local to deploy.");
+      return;
+    }
+
+    setDeploying(true);
+    setDeployError(null);
+    setDeployReadyState("UPLOADING");
+    setShowDeployMenu(true);
+    appendLog("Packaging E2B files and deploying under your single Vercel project...");
+
+    try {
+      const res = await fetch("/api/deploy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          projectId,
+          sandboxId,
+          appName: projectName,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Vercel deploy failed");
+      }
+
+      setVercelProjectName(data.vercelProjectName ?? null);
+      setDeploymentId(data.deploymentId);
+      setDeployUrl(data.deployUrl);
+      setDeployReadyState(data.readyState || "BUILDING");
+      setDeployInspectorUrl(data.inspectorUrl ?? null);
+      appendLog(
+        `Uploaded ${data.fileCount} files to Vercel project "${data.vercelProjectName}" (${data.deploymentId}). Waiting for build...`
+      );
+
+      // Poll Vercel deployment status until READY or ERROR
+      for (let attempt = 0; attempt < 60; attempt++) {
+        await new Promise((r) => setTimeout(r, 3000));
+        const pollRes = await fetch(
+          `/api/deploy?deploymentId=${encodeURIComponent(
+            data.deploymentId
+          )}&projectId=${encodeURIComponent(projectId)}`
+        );
+        const pollData = await pollRes.json();
+        if (!pollRes.ok) continue;
+
+        const state = String(pollData.readyState || "BUILDING");
+        setDeployReadyState(state);
+        if (pollData.deployUrl) setDeployUrl(pollData.deployUrl);
+        if (pollData.inspectorUrl) setDeployInspectorUrl(pollData.inspectorUrl);
+
+        if (state === "READY") {
+          appendLog(`Deployment READY: ${pollData.deployUrl}`);
+          showToast("App deployed live to Vercel!");
+          return;
+        }
+        if (state === "ERROR" || state === "CANCELED") {
+          const msg =
+            pollData.errorMessage || `Vercel build finished with status ${state}.`;
+          setDeployError(msg);
+          appendLog(`Deploy failed: ${msg}`);
+          return;
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Deployment failed.";
+      setDeployError(msg);
+      setDeployReadyState("ERROR");
+      appendLog(`Deploy error: ${msg}`);
+      showToast(msg);
+    } finally {
+      setDeploying(false);
+    }
+  }
+
+  async function handleUnpublishDeployment() {
+    if (!deploymentId || unpublishing) return;
+    setUnpublishing(true);
+    appendLog(`Deleting Vercel deployment ${deploymentId}...`);
+    try {
+      const res = await fetch("/api/deploy", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId, deploymentId }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Could not delete deployment");
+      }
+      setDeploymentId(null);
+      setDeployUrl(null);
+      setDeployReadyState(null);
+      setDeployInspectorUrl(null);
+      appendLog("Unpublished deployment from Vercel.");
+      showToast("App unpublished (your other apps remain untouched).");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Unpublish failed.";
+      showToast(msg);
+    } finally {
+      setUnpublishing(false);
+    }
+  }
+
+  async function handleDeleteProject() {
+    if (deletingProject) return;
+    setDeletingProject(true);
+    appendLog("Deleting app, stopping sandbox, and cleaning up cloud resources...");
+    try {
+      const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sandboxId,
+          deploymentId,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to delete app");
+      }
+
+      try {
+        sessionStorage.removeItem(`sandbox:${projectId}`);
+        sessionStorage.removeItem(`project:${projectId}`);
+      } catch {
+        // Ignore storage errors
+      }
+
+      router.push("/dashboard");
+      router.refresh();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not delete app.";
+      appendLog(`Delete error: ${msg}`);
+      showToast(msg);
+      setDeletingProject(false);
+      setShowDeleteMenu(false);
+    }
+  }
+
+  async function handleExportZip() {
+    if (!sandboxId || exportingZip) return;
+    setExportingZip(true);
+    appendLog("Packaging project into a downloadable ZIP archive...");
+    try {
+      const params = new URLSearchParams({
+        sandboxId,
+        name: projectName,
+      });
+      const res = await fetch(`/api/sandbox/export?${params.toString()}`);
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "ZIP export failed");
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const safeName =
+        projectName
+          .toLowerCase()
+          .replace(/[^a-z0-9-_]+/g, "-")
+          .replace(/^-+|-+$/g, "") || "appforge-app";
+      a.download = `${safeName}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      appendLog(`Exported ${safeName}.zip.`);
+      showToast(`Downloaded ${safeName}.zip!`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Export failed.";
+      appendLog(`Export error: ${msg}`);
+      showToast(msg);
+    } finally {
+      setExportingZip(false);
+    }
+  }
+
+  async function handleRestartServer() {
+    if (!sandboxId || restartingServer) return;
+    setRestartingServer(true);
+    appendLog("Restarting Next.js dev server inside E2B sandbox...");
+    try {
+      const res = await fetch("/api/sandbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "restart", sandboxId }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        if (Array.isArray(data.logs)) setDevLogs(data.logs);
+        setIframeKey((k) => k + 1);
+        appendLog("Next.js dev server restarted.");
+        showToast("Dev server restarted & preview refreshed.");
+      } else {
+        showToast(data.error || "Could not restart dev server.");
+      }
+    } finally {
+      setRestartingServer(false);
+    }
+  }
+
+  async function sendMessageToAgent(content: string, task: TaskKind) {
+    const userMsg: ChatMessage = {
+      id: `user-${Date.now()}`,
+      role: "user",
+      content,
+      createdAt: new Date().toISOString(),
+    };
+
+    const assistantId = `assistant-${Date.now() + 1}`;
+    const placeholderAssistant: ChatMessage = {
+      id: assistantId,
+      role: "assistant",
+      content: "",
+      toolSteps: [],
+      createdAt: new Date().toISOString(),
+    };
+
+    const nextHistory = [...messages, userMsg];
+    setMessages([...nextHistory, placeholderAssistant]);
+    setIsStreaming(true);
+    setAgentStatus("Routing request to Groq / Gemini...");
+    appendLog(`Dispatching "${task}" task (selector: ${modelChoice})...`);
+
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+
+    try {
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        signal: controller.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          projectId,
+          sandboxId,
+          modelChoice,
+          task,
+          messages: nextHistory.map((m) => ({
+            role: m.role,
+            content: m.content,
+          })),
+        }),
+      });
+
+      if (!res.ok || !res.body) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || "Failed to start AI agent stream");
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line) continue;
+
+          let event: Record<string, unknown>;
+          try {
+            event = JSON.parse(line);
+          } catch {
+            continue;
+          }
+
+          if (event.type === "status" && typeof event.message === "string") {
+            setAgentStatus(event.message);
+            appendLog(event.message);
+          } else if (event.type === "meta") {
+            const provider = String(event.provider ?? "auto");
+            const model = String(event.model ?? "unknown");
+            setAgentStatus(`Building with ${provider} (${model})...`);
+            appendLog(`Agent active: ${provider} / ${model}`);
+
+            if (typeof event.sandboxId === "string" && event.sandboxId) {
+              setSandboxId(event.sandboxId);
+              try {
+                sessionStorage.setItem(`sandbox:${projectId}`, event.sandboxId);
+              } catch {
+                // Ignore
+              }
+            }
+            if (typeof event.previewUrl === "string" && event.previewUrl) {
+              setPreviewUrl(event.previewUrl);
+              setSandboxState("ready");
+            }
+
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? { ...m, providerUsed: provider, modelUsed: model }
+                  : m
+              )
+            );
+          } else if (event.type === "tool-step" && event.step) {
+            const step = event.step as AgentToolStep;
+            setAgentStatus(step.label);
+            appendLog(`[tool:${step.toolName}] ${step.label}`);
+            setMessages((prev) =>
+              prev.map((m) => {
+                if (m.id !== assistantId) return m;
+                const existing = m.toolSteps ?? [];
+                const idx = existing.findIndex((s) => s.id === step.id);
+                const updatedSteps =
+                  idx >= 0
+                    ? existing.map((s, i) => (i === idx ? step : s))
+                    : [...existing, step];
+                return { ...m, toolSteps: updatedSteps };
+              })
+            );
+          } else if (event.type === "text-delta" && typeof event.text === "string") {
+            const delta = event.text;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? { ...m, content: m.content + delta }
+                  : m
+              )
+            );
+          } else if (event.type === "error" && typeof event.message === "string") {
+            const errMsg = event.message;
+            appendLog(`Agent error: ${errMsg}`);
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      content: m.content
+                        ? `${m.content}\n\nError: ${errMsg}`
+                        : `Error: ${errMsg}`,
+                    }
+                  : m
+              )
+            );
+          } else if (event.type === "done") {
+            const activeId =
+              typeof event.sandboxId === "string" ? event.sandboxId : sandboxId;
+            if (typeof event.previewUrl === "string" && event.previewUrl) {
+              setPreviewUrl(event.previewUrl);
+              setSandboxState("ready");
+            }
+            if (Array.isArray(event.history)) {
+              setHistory(event.history as GitCheckpoint[]);
+            }
+            if (event.snapshotSaved) {
+              setLastSnapshotSaved(true);
+            }
+            if (Array.isArray(event.files) && event.files.length > 0) {
+              const filePaths = event.files as string[];
+              setLiveFiles(filePaths);
+              if (activeId) {
+                const target = filePaths.includes(selectedFilePath)
+                  ? selectedFilePath
+                  : filePaths.find((f) => f === "src/app/page.tsx") ||
+                    filePaths[0];
+                fetchSandboxFile(activeId, target);
+              }
+            }
+            if (event.filesChanged) {
+              setIframeKey((k) => k + 1);
+              appendLog(
+                `Build synced${event.commitHash ? ` (git ${event.commitHash})` : ""}${
+                  event.snapshotSaved ? " + Supabase snapshot saved" : ""
+                } — preview refreshed.`
+              );
+              if (activeId) {
+                refreshSandboxLogs(activeId);
+              }
+            }
+          }
+        }
+      }
+    } catch (err) {
+      const isAbort = err instanceof Error && err.name === "AbortError";
+      const msg = isAbort
+        ? "Stopped by user."
+        : err instanceof Error
+        ? err.message
+        : "Error contacting AI.";
+      appendLog(isAbort ? "Build stopped by user." : `Error: ${msg}`);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === assistantId
+            ? {
+                ...m,
+                content: m.content ? `${m.content}\n\n${msg}` : msg,
+                providerUsed: isAbort ? m.providerUsed : "error",
+              }
+            : m
+        )
+      );
+    } finally {
+      streamAbortRef.current = null;
+      setIsStreaming(false);
+      setAgentStatus(null);
+    }
+  }
+
+  async function handleConfirmInterview(skip = false) {
+    setInterviewDone(true);
+    const summaryLines = skip
+      ? "Use sensible full-stack defaults (Next.js App Router, Tailwind CSS, Prisma + SQLite)."
+      : questions
+          .map((q) => `- ${q.question} -> ${answers[q.id] || q.options[0]}`)
+          .join("\n");
+
+    const promptText = `Build this full-stack Next.js + Tailwind + Prisma app inside /home/user/app:
+"${initialPrompt}"
+
+Requirements from interview:
+${summaryLines}
+
+Please write the Prisma schema (if needed), push it to SQLite, create working API routes and a polished interactive UI in src/app/page.tsx, and verify with \`npx tsc --noEmit\`.`;
+
+    await sendMessageToAgent(promptText, "scaffold");
+  }
+
+  async function handleChatSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = input.trim();
+    if (!trimmed || isStreaming) return;
+    setInput("");
+    await sendMessageToAgent(
+      trimmed,
+      messages.length === 0 ? "scaffold" : "edit"
+    );
+  }
+
+  const viewportWidthClass =
+    viewport === "mobile"
+      ? "max-w-[390px]"
+      : viewport === "tablet"
+      ? "max-w-[768px]"
+      : "max-w-full";
+
+  return (
+    <div className="flex h-screen flex-col overflow-hidden bg-canvas">
+      {/* Workspace Top Bar */}
+      <header className="relative z-20 flex h-13 shrink-0 items-center justify-between border-b border-border bg-panel px-4 py-2">
+        <div className="flex items-center gap-3">
+          <Link
+            href="/dashboard"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface text-slate-300 hover:text-white"
+            title="Back to Projects"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </Link>
+          <div>
+            <h1 className="text-sm font-semibold text-white">{projectName}</h1>
+            <p className="flex items-center gap-1.5 text-[11px] text-slate-400">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  sandboxState === "ready"
+                    ? "bg-emerald-400"
+                    : sandboxState === "booting"
+                    ? "animate-pulse bg-amber-400"
+                    : sandboxState === "error"
+                    ? "bg-rose-400"
+                    : "bg-slate-500"
+                }`}
+              />
+              {sandboxState === "ready"
+                ? "E2B Sandbox Live"
+                : sandboxState === "booting"
+                ? "Booting E2B Sandbox..."
+                : sandboxState === "error"
+                ? "Sandbox Error"
+                : "Next.js + Tailwind + Prisma"}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {/* Save Snapshot */}
+          <button
+            type="button"
+            disabled={!sandboxId || snapshotSaving}
+            onClick={handleManualSnapshot}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-slate-300 transition hover:border-slate-500 hover:text-white disabled:opacity-50"
+            title="Save code, SQLite DB & Git history to Supabase Storage"
+          >
+            {snapshotSaving ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-400" />
+            ) : (
+              <Cloud
+                className={`h-3.5 w-3.5 ${
+                  lastSnapshotSaved ? "text-emerald-400" : "text-slate-400"
+                }`}
+              />
+            )}
+            <span className="hidden md:inline">
+              {lastSnapshotSaved ? "Snapshot Saved" : "Save Snapshot"}
+            </span>
+          </button>
+
+          {/* Undo + Version History */}
+          <div className="relative flex items-center">
+            <button
+              type="button"
+              disabled={!sandboxId || undoLoading || history.length < 2}
+              onClick={() => handleUndo()}
+              className="inline-flex items-center gap-1.5 rounded-l-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-slate-300 transition hover:text-white disabled:opacity-50"
+              title="Undo last AI or manual edit"
+            >
+              {undoLoading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RotateCcw className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden sm:inline">Undo</span>
+            </button>
+            <button
+              type="button"
+              disabled={!sandboxId || history.length === 0}
+              onClick={() => setShowHistoryMenu((v) => !v)}
+              className="inline-flex items-center rounded-r-lg border border-l-0 border-border bg-surface px-2 py-1.5 text-xs text-slate-300 transition hover:text-white disabled:opacity-50"
+              title="View Git version checkpoints"
+            >
+              <History className="h-3.5 w-3.5" />
+            </button>
+
+            {showHistoryMenu && (
+              <div className="absolute right-0 top-10 z-50 w-72 rounded-xl border border-border bg-panel p-2 shadow-2xl">
+                <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold text-slate-300">
+                  <span>Git Checkpoints ({history.length})</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowHistoryMenu(false)}
+                    className="text-slate-500 hover:text-white"
+                  >
+                    ✕
+                  </button>
+                </div>
+                <div className="mt-1 max-h-60 space-y-1 overflow-y-auto">
+                  {history.map((item, idx) => (
+                    <button
+                      key={item.hash}
+                      type="button"
+                      disabled={idx === 0 || undoLoading}
+                      onClick={() => handleUndo(item.hash)}
+                      className={`flex w-full items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition ${
+                        idx === 0
+                          ? "bg-accent-soft text-indigo-200"
+                          : "text-slate-300 hover:bg-surface hover:text-white"
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-medium">{item.message}</p>
+                        <p className="text-[10px] text-slate-500">
+                          {item.hash} • {item.relativeTime}
+                        </p>
+                      </div>
+                      <span className="shrink-0 text-[10px] text-indigo-400">
+                        {idx === 0 ? "Current" : "Restore"}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Export ZIP */}
+          <button
+            type="button"
+            disabled={!sandboxId || exportingZip}
+            onClick={handleExportZip}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-slate-300 transition hover:border-slate-500 hover:text-white disabled:opacity-50"
+            title="Download full Next.js + Prisma source code as ZIP"
+          >
+            {exportingZip ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Download className="h-3.5 w-3.5" />
+            )}
+            <span className="hidden sm:inline">Export ZIP</span>
+          </button>
+
+          {/* Phase 4: 1-Vercel-Project-per-User Deploy */}
+          <div className="relative">
+            <button
+              type="button"
+              disabled={!sandboxId}
+              onClick={() => setShowDeployMenu((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition disabled:opacity-50 ${
+                deployReadyState === "READY"
+                  ? "bg-emerald-600 hover:bg-emerald-500"
+                  : "bg-accent hover:bg-accent-hover"
+              }`}
+            >
+              {deploying ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : deployReadyState === "READY" ? (
+                <Globe className="h-3.5 w-3.5" />
+              ) : (
+                <Rocket className="h-3.5 w-3.5" />
+              )}
+              {deploying
+                ? deployReadyState || "Deploying..."
+                : deployReadyState === "READY"
+                ? "Deployed"
+                : "Deploy to Vercel"}
+            </button>
+
+            {showDeployMenu && (
+              <div className="absolute right-0 top-10 z-50 w-80 rounded-xl border border-border bg-panel p-3.5 shadow-2xl">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-white">
+                    Vercel Deployment
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowDeployMenu(false)}
+                    className="text-xs text-slate-500 hover:text-white"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                  Deploys as an independent app under your single user project
+                  {vercelProjectName ? (
+                    <>
+                      :{" "}
+                      <code className="rounded bg-surface px-1 py-0.5 text-indigo-300">
+                        {vercelProjectName}
+                      </code>
+                    </>
+                  ) : (
+                    " (1 Vercel Project per User ID)."
+                  )}
+                </p>
+
+                {deployUrl && (
+                  <div className="mt-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs">
+                    <div className="flex items-center justify-between text-[10px] uppercase tracking-wide text-emerald-300">
+                      <span>Status: {deployReadyState || "READY"}</span>
+                      {deployInspectorUrl && (
+                        <a
+                          href={deployInspectorUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="underline hover:text-white"
+                        >
+                          Build Logs
+                        </a>
+                      )}
+                    </div>
+                    <a
+                      href={deployUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="mt-1.5 flex items-center justify-between gap-2 font-mono text-[11px] text-white hover:text-emerald-200"
+                    >
+                      <span className="truncate">{deployUrl}</span>
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                    </a>
+                  </div>
+                )}
+
+                {deployError && (
+                  <div className="mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-[11px] text-rose-300">
+                    {deployError}
+                  </div>
+                )}
+
+                <div className="mt-3 flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={deploying || !sandboxId}
+                    onClick={handleDeployToVercel}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent py-2 text-xs font-semibold text-white transition hover:bg-accent-hover disabled:opacity-50"
+                  >
+                    {deploying ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        {deployReadyState || "Deploying..."}
+                      </>
+                    ) : (
+                      <>
+                        <Rocket className="h-3.5 w-3.5" />
+                        {deployUrl ? "Redeploy App" : "Deploy Now"}
+                      </>
+                    )}
+                  </button>
+
+                  {deploymentId && (
+                    <button
+                      type="button"
+                      disabled={unpublishing || deploying}
+                      onClick={handleUnpublishDeployment}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 text-xs text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                      title="Delete only this app deployment"
+                    >
+                      {unpublishing ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Delete App (available at any stage) */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setShowDeleteMenu((v) => !v)}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface text-slate-400 transition hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-400"
+              title="Delete this app"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+
+            {showDeleteMenu && (
+              <div className="absolute right-0 top-10 z-50 w-72 rounded-xl border border-rose-500/30 bg-panel p-3.5 shadow-2xl">
+                <p className="text-xs font-semibold text-white">
+                  Delete &ldquo;{projectName}&rdquo;?
+                </p>
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                  Permanently removes this app, stops its E2B sandbox, deletes
+                  its cloud snapshot, and unpublishes its Vercel deployment
+                  (without affecting your other apps).
+                </p>
+                <div className="mt-3 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={deletingProject}
+                    onClick={() => setShowDeleteMenu(false)}
+                    className="rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-slate-300 hover:text-white disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingProject}
+                    onClick={handleDeleteProject}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                  >
+                    {deletingProject ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                    {deletingProject ? "Deleting..." : "Delete App"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Split-Pane Main Body */}
+      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+        {/* LEFT PANE: Chat & Clarifying Interview */}
+        <section className="flex h-1/2 w-full flex-col border-b border-border bg-panel/60 lg:h-full lg:w-[440px] lg:shrink-0 lg:border-b-0 lg:border-r">
+          <div ref={chatScrollRef} className="flex-1 space-y-4 overflow-y-auto p-4">
+            {/* Initial Prompt Card */}
+            {initialPrompt && (
+              <div className="rounded-xl border border-indigo-500/25 bg-accent-soft p-3 text-xs text-indigo-100">
+                <div className="mb-1 flex items-center gap-1.5 font-semibold text-indigo-300">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Initial Prompt
+                </div>
+                <p className="leading-relaxed">{initialPrompt}</p>
+              </div>
+            )}
+
+            {/* Clarifying Interview Card */}
+            {!interviewDone && (
+              <div className="rounded-xl border border-border bg-surface p-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-xs font-semibold uppercase tracking-wide text-indigo-300">
+                    Quick Clarifying Interview
+                  </h2>
+                  {interviewLoading && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-400" />
+                  )}
+                </div>
+
+                {interviewLoading ? (
+                  <p className="mt-2 text-xs text-slate-400">
+                    Analyzing your prompt to ask 3 quick architecture questions...
+                  </p>
+                ) : (
+                  <div className="mt-3 space-y-4">
+                    {questions.map((q) => (
+                      <div key={q.id}>
+                        <p className="text-xs font-medium text-slate-200">
+                          {q.question}
+                        </p>
+                        <div className="mt-2 flex flex-col gap-1.5">
+                          {q.options.map((option) => {
+                            const selected = answers[q.id] === option;
+                            return (
+                              <button
+                                key={option}
+                                type="button"
+                                onClick={() =>
+                                  setAnswers((prev) => ({
+                                    ...prev,
+                                    [q.id]: option,
+                                  }))
+                                }
+                                className={`flex items-center justify-between rounded-lg border px-2.5 py-2 text-left text-xs transition ${
+                                  selected
+                                    ? "border-accent bg-accent-soft text-white"
+                                    : "border-border bg-panel text-slate-300 hover:border-slate-500"
+                                }`}
+                              >
+                                <span>{option}</span>
+                                {selected && (
+                                  <Check className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+
+                    <div className="flex items-center gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => handleConfirmInterview(false)}
+                        className="flex-1 rounded-lg bg-accent py-2 text-xs font-semibold text-white hover:bg-accent-hover"
+                      >
+                        Start Building
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleConfirmInterview(true)}
+                        className="rounded-lg border border-border bg-panel px-3 py-2 text-xs text-slate-300 hover:text-white"
+                      >
+                        Skip
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Fallback Build Trigger if interview was skipped/closed before building */}
+            {interviewDone &&
+              messages.length === 0 &&
+              initialPrompt &&
+              !isStreaming && (
+                <div className="rounded-xl border border-indigo-500/30 bg-surface p-4">
+                  <p className="text-xs text-slate-300">
+                    Your sandbox is ready! Click below to let the AI generate
+                    your full-stack Next.js + Prisma app now.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => handleConfirmInterview(true)}
+                    className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg bg-accent py-2 text-xs font-semibold text-white hover:bg-accent-hover"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Start Building App Now
+                  </button>
+                </div>
+              )}
+
+            {/* Chat Messages */}
+            {messages.map((msg, msgIdx) => {
+              const isActivelyStreamingThisMsg =
+                isStreaming &&
+                msg.role === "assistant" &&
+                msgIdx === messages.length - 1;
+
+              return (
+                <div
+                  key={msg.id}
+                  className={`rounded-xl p-3 text-xs leading-relaxed ${
+                    msg.role === "user"
+                      ? "ml-6 border border-indigo-500/30 bg-indigo-500/15 text-slate-100"
+                      : "border border-border bg-surface text-slate-200"
+                  }`}
+                >
+                  <div className="mb-1.5 flex items-center justify-between text-[10px] uppercase tracking-wide text-slate-400">
+                    <span>{msg.role === "user" ? "You" : "AppForge Agent"}</span>
+                    {msg.modelUsed && (
+                      <span className="rounded bg-panel px-1.5 py-0.5 font-mono text-[10px] text-indigo-300">
+                        {msg.providerUsed} • {msg.modelUsed}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Live Agent Tool Steps */}
+                  {msg.toolSteps && msg.toolSteps.length > 0 && (
+                    <div className="mb-2.5 space-y-1 rounded-lg border border-border/80 bg-panel/80 p-2">
+                      {msg.toolSteps.map((step) => (
+                        <div
+                          key={step.id}
+                          className="flex items-start gap-2 font-mono text-[11px]"
+                        >
+                          {step.status === "running" && isActivelyStreamingThisMsg ? (
+                            <Loader2 className="mt-0.5 h-3 w-3 shrink-0 animate-spin text-indigo-400" />
+                          ) : step.status === "done" ? (
+                            <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-emerald-400" />
+                          ) : (
+                            <AlertCircle className="mt-0.5 h-3 w-3 shrink-0 text-rose-400" />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <span
+                              className={
+                                step.status === "error"
+                                  ? "text-rose-300"
+                                  : "text-slate-300"
+                              }
+                            >
+                              {step.label}
+                            </span>
+                            {step.detail && (
+                              <p className="mt-0.5 truncate text-[10px] text-rose-400/90">
+                                {step.detail}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="whitespace-pre-wrap break-words">
+                    {msg.content ? (
+                      msg.content
+                    ) : isActivelyStreamingThisMsg ? (
+                      <span className="inline-flex items-center gap-1.5 text-slate-400">
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        {agentStatus || "Working inside E2B sandbox..."}
+                      </span>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2 text-amber-300">
+                        <span>
+                          Previous turn ended before completing (e.g. quota or
+                          restart).
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            sendMessageToAgent(
+                              `Please build the full-stack app now: "${initialPrompt}"`,
+                              "scaffold"
+                            )
+                          }
+                          className="shrink-0 rounded-md bg-accent px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-accent-hover"
+                        >
+                          Retry Build
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+            <div ref={chatEndRef} />
+          </div>
+
+          {/* Live Status Bar */}
+          {agentStatus && (
+            <div className="flex items-center gap-2 border-t border-border/60 bg-surface/80 px-3 py-1.5 text-[11px] text-indigo-300">
+              <Wrench className="h-3 w-3 shrink-0 animate-pulse" />
+              <span className="truncate">{agentStatus}</span>
+            </div>
+          )}
+
+          {/* 1-Click Quick Actions (Continue / Finish / Fix) */}
+          {interviewDone && !isStreaming && (
+            <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 bg-panel/80 px-3 py-2">
+              <button
+                type="button"
+                onClick={() =>
+                  sendMessageToAgent(
+                    messages.length === 0
+                      ? `Build the complete full-stack Next.js + Tailwind + Prisma app now: "${initialPrompt}"`
+                      : `Continue building and finish any remaining API routes, components, and src/app/page.tsx so the complete working app renders on "/".`,
+                    "scaffold"
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-accent-hover"
+              >
+                <Sparkles className="h-3 w-3" />
+                {messages.length === 0 ? "Start Building" : "Continue / Finish Build"}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  sendMessageToAgent(
+                    `Check all routes, Prisma queries, and src/app/page.tsx for any runtime or UI issues, fix them, and ensure the app loads cleanly with sample data.`,
+                    "debug"
+                  )
+                }
+                className="rounded-lg border border-border bg-surface px-2.5 py-1 text-[11px] text-slate-300 transition hover:border-slate-500 hover:text-white"
+              >
+                Fix Errors
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  sendMessageToAgent(
+                    `Polish the visual design, spacing, responsive layout, and interactive states of the dashboard UI.`,
+                    "edit"
+                  )
+                }
+                className="rounded-lg border border-border bg-surface px-2.5 py-1 text-[11px] text-slate-300 transition hover:border-slate-500 hover:text-white"
+              >
+                Polish UI
+              </button>
+            </div>
+          )}
+
+          {/* Chat Composer */}
+          <form
+            onSubmit={handleChatSubmit}
+            className="border-t border-border bg-panel p-3"
+          >
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Cpu className="h-3.5 w-3.5 text-slate-400" />
+                <select
+                  aria-label="Model Selector"
+                  value={modelChoice}
+                  onChange={(e) =>
+                    setModelChoice(e.target.value as ModelChoice)
+                  }
+                  className="rounded-md border border-border bg-surface px-2 py-1 text-[11px] text-slate-200 focus:border-accent focus:outline-none"
+                >
+                  {MODEL_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <span className="text-[10px] text-slate-500">
+                Gemini + Groq • Auto-Verify
+              </span>
+            </div>
+
+            <div className="flex items-end gap-2">
+              <textarea
+                rows={2}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    handleChatSubmit(e);
+                  }
+                }}
+                placeholder="Ask to add a feature, update Prisma schema, or refine the UI..."
+                className="flex-1 resize-none rounded-xl border border-border bg-surface px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-accent focus:outline-none"
+              />
+              {isStreaming ? (
+                <button
+                  type="button"
+                  onClick={() => streamAbortRef.current?.abort()}
+                  className="inline-flex h-9 shrink-0 items-center justify-center rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/25"
+                  title="Stop generation"
+                >
+                  Stop
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!input.trim()}
+                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent text-white transition hover:bg-accent-hover disabled:opacity-50"
+                  title="Send prompt"
+                >
+                  <Send className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+          </form>
+        </section>
+
+        {/* RIGHT PANE: Live Preview / Editable Code Explorer / Terminal Logs */}
+        <section className="flex min-h-0 flex-1 flex-col bg-canvas">
+          {/* Right Pane Toolbar */}
+          <div className="flex h-11 shrink-0 items-center justify-between border-b border-border bg-panel/60 px-3">
+            <div className="flex items-center gap-1">
+              {(
+                [
+                  { id: "preview", label: "Live Preview", icon: Eye },
+                  { id: "code", label: "Code Editor", icon: Code2 },
+                  { id: "logs", label: "Logs", icon: Terminal },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(tab.id);
+                    if (tab.id === "logs" && sandboxId) {
+                      refreshSandboxLogs(sandboxId);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                    activeTab === tab.id
+                      ? "bg-surface text-white"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <tab.icon className="h-3.5 w-3.5" />
+                  {tab.label}
+                  {tab.id === "code" && isFileDirty && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                  )}
+                </button>
+              ))}
+            </div>
+
+            {activeTab === "preview" && (
+              <div className="flex items-center gap-1">
+                {sandboxId && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setIframeKey((k) => k + 1)}
+                      className="rounded-md p-1.5 text-slate-400 transition hover:bg-surface hover:text-white"
+                      title="Reload preview"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleRestartServer}
+                      disabled={restartingServer}
+                      className="rounded-md p-1.5 text-slate-400 transition hover:bg-surface hover:text-white disabled:opacity-50"
+                      title="Restart Next.js dev server inside E2B"
+                    >
+                      <Server
+                        className={`h-3.5 w-3.5 ${
+                          restartingServer ? "animate-pulse text-amber-300" : ""
+                        }`}
+                      />
+                    </button>
+                  </>
+                )}
+
+                <div className="mx-1 h-4 w-px bg-border" />
+
+                {(
+                  [
+                    { id: "desktop", icon: Monitor },
+                    { id: "tablet", icon: Tablet },
+                    { id: "mobile", icon: Smartphone },
+                  ] as const
+                ).map((vp) => (
+                  <button
+                    key={vp.id}
+                    type="button"
+                    onClick={() => setViewport(vp.id)}
+                    className={`rounded-md p-1.5 transition ${
+                      viewport === vp.id
+                        ? "bg-surface text-indigo-300"
+                        : "text-slate-500 hover:text-slate-300"
+                    }`}
+                    title={`${vp.id} viewport`}
+                  >
+                    <vp.icon className="h-3.5 w-3.5" />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Right Pane Content */}
+          <div className="min-h-0 flex-1 overflow-auto p-4">
+            {activeTab === "preview" && (
+              <div
+                className={`mx-auto flex h-full w-full flex-col overflow-hidden rounded-xl border border-border bg-panel transition-all ${viewportWidthClass}`}
+              >
+                {/* Browser Address Bar */}
+                <div className="flex items-center justify-between border-b border-border bg-surface px-3 py-2 text-[11px] text-slate-400">
+                  <span className="truncate font-mono text-slate-300">
+                    {previewUrl || "Provisioning E2B sandbox preview URL..."}
+                  </span>
+                  {previewUrl ? (
+                    <a
+                      href={previewUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex shrink-0 items-center gap-1 text-emerald-400 hover:text-emerald-300"
+                    >
+                      Open Live
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  ) : (
+                    <span className="text-amber-300">
+                      {sandboxState === "booting"
+                        ? "Booting..."
+                        : e2bEnabled
+                        ? "Standby"
+                        : "E2B key missing"}
+                    </span>
+                  )}
+                </div>
+
+                {/* Live iframe or Status View */}
+                {previewUrl && sandboxState === "ready" ? (
+                  <iframe
+                    key={iframeKey}
+                    src={previewUrl}
+                    title="Live E2B App Preview"
+                    className="h-full w-full flex-1 bg-white"
+                  />
+                ) : sandboxState === "booting" ? (
+                  <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+                    <Loader2 className="h-10 w-10 animate-spin text-indigo-400" />
+                    <h3 className="mt-4 text-base font-semibold text-white">
+                      {initialSnapshotKey
+                        ? "Waking Sandbox & Restoring Snapshot..."
+                        : "Booting Your E2B Cloud Sandbox..."}
+                    </h3>
+                    <p className="mt-2 max-w-md text-xs leading-relaxed text-slate-400">
+                      {initialSnapshotKey
+                        ? "Spinning up a fresh E2B container and restoring your saved code, SQLite database, and Git checkpoints from Supabase Storage."
+                        : "Provisioning an isolated Ubuntu Linux VM, installing Next.js + Tailwind + Prisma + SQLite, and starting the live dev server (~25–40s on first boot)."}
+                    </p>
+                  </div>
+                ) : sandboxState === "error" ? (
+                  <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+                    <AlertCircle className="h-10 w-10 text-rose-400" />
+                    <h3 className="mt-4 text-base font-semibold text-white">
+                      Sandbox Boot Failed
+                    </h3>
+                    <p className="mt-2 max-w-md text-xs text-rose-300">
+                      {sandboxError}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => bootSandbox(true)}
+                      className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-white hover:bg-accent-hover"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Retry Sandbox Boot
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+                    <Sparkles className="h-10 w-10 text-indigo-400" />
+                    <h3 className="mt-4 text-base font-semibold text-white">
+                      Add E2B_API_KEY for Live Previews
+                    </h3>
+                    <p className="mt-2 max-w-md text-xs text-slate-400">
+                      Configure{" "}
+                      <code className="rounded bg-surface px-1 py-0.5 text-indigo-300">
+                        E2B_API_KEY
+                      </code>{" "}
+                      in <code>.env.local</code> and restart to boot live
+                      full-stack sandboxes automatically.
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeTab === "code" && (
+              <div className="flex h-full overflow-hidden rounded-xl border border-border bg-panel">
+                <aside className="w-56 shrink-0 overflow-y-auto border-r border-border bg-surface/60 p-2">
+                  <div className="flex items-center justify-between px-2 py-1">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                      {sandboxId ? "Live Sandbox Files" : "Starter Template"}
+                    </p>
+                    {sandboxId && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const res = await fetch("/api/sandbox", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ action: "files", sandboxId }),
+                          });
+                          const data = await res.json();
+                          if (res.ok && Array.isArray(data.files)) {
+                            setLiveFiles(data.files);
+                            showToast("File tree refreshed.");
+                          }
+                        }}
+                        className="text-slate-400 hover:text-white"
+                        title="Refresh file list"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                  <div className="mt-1 space-y-1">
+                    {liveFiles.map((filePath) => (
+                      <button
+                        key={filePath}
+                        type="button"
+                        onClick={() => {
+                          if (sandboxId) {
+                            fetchSandboxFile(sandboxId, filePath);
+                          } else {
+                            setSelectedFilePath(filePath);
+                            const found = STARTER_WORKSPACE_FILES.find(
+                              (f) => f.path === filePath
+                            );
+                            if (found) {
+                              setSavedFileContent(found.content);
+                              setDraftFileContent(found.content);
+                            }
+                          }
+                        }}
+                        className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition ${
+                          filePath === selectedFilePath
+                            ? "bg-accent-soft text-indigo-200"
+                            : "text-slate-400 hover:bg-panel hover:text-slate-200"
+                        }`}
+                      >
+                        <FileCode2 className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{filePath}</span>
+                      </button>
+                    ))}
+                  </div>
+                </aside>
+
+                <div className="flex min-w-0 flex-1 flex-col overflow-hidden p-3">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-mono text-xs text-slate-300">
+                      <span>{selectedFilePath}</span>
+                      {loadingFile && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-400" />
+                      )}
+                      {isFileDirty && (
+                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
+                          Unsaved
+                        </span>
+                      )}
+                    </div>
+
+                    {sandboxId && (
+                      <div className="flex items-center gap-1.5">
+                        {isFileDirty && (
+                          <button
+                            type="button"
+                            onClick={() => setDraftFileContent(savedFileContent)}
+                            className="rounded-md border border-border bg-surface px-2 py-1 text-[11px] text-slate-300 hover:text-white"
+                          >
+                            Discard
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={!isFileDirty || savingFile}
+                          onClick={handleSaveCurrentFile}
+                          className="inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-accent-hover disabled:opacity-50"
+                          title="Save to live E2B sandbox (Ctrl+S)"
+                        >
+                          {savingFile ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Save className="h-3 w-3" />
+                          )}
+                          Save &amp; Sync
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <textarea
+                    value={draftFileContent}
+                    onChange={(e) => setDraftFileContent(e.target.value)}
+                    onKeyDown={(e) => {
+                      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+                        e.preventDefault();
+                        handleSaveCurrentFile();
+                      }
+                    }}
+                    readOnly={!sandboxId}
+                    spellCheck={false}
+                    className="h-full w-full flex-1 resize-none rounded-lg border border-border bg-canvas p-4 font-mono text-xs leading-relaxed text-slate-200 focus:border-accent focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
+
+            {activeTab === "logs" && (
+              <div className="flex h-full flex-col gap-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-300">
+                    Orchestrator &amp; Sandbox Dev Logs
+                  </span>
+                  {sandboxId && (
+                    <button
+                      type="button"
+                      onClick={() => refreshSandboxLogs(sandboxId)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1 text-xs text-slate-300 hover:text-white"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      Refresh Logs
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-2">
+                  <div className="overflow-auto rounded-xl border border-border bg-panel p-3 font-mono text-xs text-slate-300">
+                    <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-indigo-300">
+                      AppForge Agent Log
+                    </div>
+                    {logs.map((line, idx) => (
+                      <div key={idx} className="py-0.5">
+                        {line}
+                      </div>
+                    ))}
+                  </div>
+                  <div className="overflow-auto rounded-xl border border-border bg-panel p-3 font-mono text-xs text-slate-300">
+                    <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+                      E2B Next.js Server (/tmp/next-dev.log)
+                    </div>
+                    {devLogs.length === 0 ? (
+                      <div className="text-slate-500">
+                        Waiting for E2B dev server output...
+                      </div>
+                    ) : (
+                      devLogs.map((line, idx) => (
+                        <div key={idx} className="py-0.5">
+                          {line}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* Toast Notification */}
+      {toast && (
+        <div className="fixed bottom-4 right-4 z-50 rounded-xl border border-indigo-500/40 bg-panel px-4 py-2.5 text-xs text-slate-100 shadow-lg">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}

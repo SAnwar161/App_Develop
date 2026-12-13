@@ -1,0 +1,546 @@
+import { CommandExitError, Sandbox } from "e2b";
+import path from "node:path";
+import { SANDBOX_STARTER_FILES } from "./starter-template";
+import { restoreProjectSnapshot } from "./snapshot";
+
+export const APP_DIR = "/home/user/app";
+export const SANDBOX_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes (auto-renewed on every tool call)
+const DEV_LOG_PATH = "/tmp/next-dev.log";
+
+interface CachedSandboxMeta {
+  sandboxId: string;
+  previewUrl: string;
+  bootstrapped: boolean;
+}
+
+const globalCache = globalThis as unknown as {
+  __appForgeSandboxes?: Map<string, CachedSandboxMeta>;
+  __appForgeBootLocks?: Map<string, Promise<SandboxSession>>;
+};
+
+function getSandboxCache() {
+  if (!globalCache.__appForgeSandboxes) {
+    globalCache.__appForgeSandboxes = new Map();
+  }
+  return globalCache.__appForgeSandboxes;
+}
+
+function getBootLocks() {
+  if (!globalCache.__appForgeBootLocks) {
+    globalCache.__appForgeBootLocks = new Map();
+  }
+  return globalCache.__appForgeBootLocks;
+}
+
+export interface SandboxSession {
+  sandbox: Sandbox;
+  sandboxId: string;
+  previewUrl: string;
+  restoredFromSnapshot?: boolean;
+}
+
+export interface CommandOutput {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
+export interface GitCommitInfo {
+  hash: string;
+  message: string;
+  relativeTime: string;
+}
+
+export function isE2BConfigured(): boolean {
+  return Boolean(process.env.E2B_API_KEY);
+}
+
+function getApiKey(): string {
+  const key = process.env.E2B_API_KEY;
+  if (!key) {
+    throw new Error("E2B_API_KEY is not configured in .env.local.");
+  }
+  return key;
+}
+
+/**
+ * Ensures relative file paths stay safely inside /home/user/app
+ */
+export function resolveAppPath(relativePath: string): string {
+  const cleaned = relativePath.replace(/\\/g, "/").replace(/^\/+/, "");
+  const normalized = path.posix.normalize(cleaned);
+  if (normalized.startsWith("..") || path.posix.isAbsolute(normalized)) {
+    throw new Error(`Invalid path outside workspace: ${relativePath}`);
+  }
+  return normalized === "." ? APP_DIR : `${APP_DIR}/${normalized}`;
+}
+
+export async function safeRunCommand(
+  sandbox: Sandbox,
+  command: string,
+  options?: { cwd?: string; timeoutMs?: number }
+): Promise<CommandOutput> {
+  try {
+    const res = await sandbox.commands.run(command, {
+      cwd: options?.cwd ?? APP_DIR,
+      timeoutMs: options?.timeoutMs ?? 120_000,
+      envs: {
+        NEXT_TELEMETRY_DISABLED: "1",
+      },
+    });
+    return {
+      exitCode: res.exitCode,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+    };
+  } catch (err) {
+    if (err instanceof CommandExitError) {
+      return {
+        exitCode: err.exitCode ?? 1,
+        stdout: err.stdout ?? "",
+        stderr: err.stderr ?? err.message,
+      };
+    }
+    throw err;
+  }
+}
+
+async function waitForPort3000(sandbox: Sandbox, maxSeconds = 25): Promise<boolean> {
+  const check = await safeRunCommand(
+    sandbox,
+    `for i in $(seq 1 ${maxSeconds}); do
+      code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:3000 || echo "000")
+      if [ "$code" != "000" ]; then
+        echo "READY:$code"
+        exit 0
+      fi
+      sleep 1
+    done
+    echo "TIMEOUT"
+    exit 1`,
+    { cwd: "/home/user", timeoutMs: (maxSeconds + 10) * 1000 }
+  );
+  return check.stdout.includes("READY:");
+}
+
+export async function startOrRestartDevServer(sandbox: Sandbox): Promise<boolean> {
+  await safeRunCommand(
+    sandbox,
+    `pkill -f "[n]ext dev" >/dev/null 2>&1 || true; pkill -f "[n]ext-server" >/dev/null 2>&1 || true`,
+    { cwd: APP_DIR, timeoutMs: 15_000 }
+  );
+
+  // Use E2B's native background process runner with timeoutMs: 0 so next dev never times out
+  await sandbox.commands.run(
+    `npx next dev -H 0.0.0.0 -p 3000 > ${DEV_LOG_PATH} 2>&1`,
+    {
+      cwd: APP_DIR,
+      background: true,
+      timeoutMs: 0,
+      envs: {
+        NEXT_TELEMETRY_DISABLED: "1",
+      },
+    }
+  );
+
+  return waitForPort3000(sandbox, 35);
+}
+
+async function ensureDevServerRunning(sandbox: Sandbox): Promise<boolean> {
+  const probe = await safeRunCommand(
+    sandbox,
+    `curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:3000 || echo "000"`,
+    { cwd: "/home/user", timeoutMs: 10_000 }
+  );
+  if (probe.stdout.trim() !== "000" && probe.stdout.trim() !== "") {
+    return true;
+  }
+  return startOrRestartDevServer(sandbox);
+}
+
+async function bootstrapStarterApp(sandbox: Sandbox): Promise<void> {
+  const checkState = await safeRunCommand(
+    sandbox,
+    `if [ -f ${APP_DIR}/src/app/page.tsx ] && [ -d ${APP_DIR}/node_modules ]; then
+      echo "READY"
+    elif [ -d ${APP_DIR}/node_modules ]; then
+      echo "PREWARMED"
+    else
+      echo "NEED_INIT"
+    fi`,
+    { cwd: "/home/user", timeoutMs: 15_000 }
+  );
+
+  const state = checkState.stdout.trim();
+
+  if (state === "READY") {
+    await ensureDevServerRunning(sandbox);
+    return;
+  }
+
+  await safeRunCommand(sandbox, `mkdir -p ${APP_DIR}`, {
+    cwd: "/home/user",
+    timeoutMs: 15_000,
+  });
+
+  await sandbox.files.write(
+    SANDBOX_STARTER_FILES.map((file) => ({
+      path: resolveAppPath(file.path),
+      data: file.content,
+    }))
+  );
+
+  if (state === "NEED_INIT") {
+    // Use Bun (native Zig binary, ~40MB RAM, ~5s install) to avoid Node/npm OOM on default 512MB E2B VMs.
+    // Falls back to low-memory npm if Bun cannot be fetched.
+    const installScript = `
+set -e
+export NODE_OPTIONS="--max-old-space-size=384"
+BUN_BIN="/home/user/.bun/bin/bun"
+if [ ! -x "$BUN_BIN" ]; then
+  mkdir -p /home/user/.bun/bin
+  if curl -fsSL "https://github.com/oven-sh/bun/releases/latest/download/bun-linux-x64.zip" -o /tmp/bun.zip; then
+    python3 -c '
+import zipfile, shutil, os
+with zipfile.ZipFile("/tmp/bun.zip") as zf:
+    for name in zf.namelist():
+        if name.endswith("/bun"):
+            with zf.open(name) as src, open("/home/user/.bun/bin/bun", "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            os.chmod("/home/user/.bun/bin/bun", 0o755)
+            break
+'
+    rm -f /tmp/bun.zip
+  fi
+fi
+
+if [ -x "$BUN_BIN" ]; then
+  "$BUN_BIN" install --no-progress
+else
+  npm install --no-audit --no-fund --maxsockets=1
+fi
+
+npx prisma generate && npx prisma db push
+`.trim();
+
+    const install = await safeRunCommand(sandbox, installScript, {
+      cwd: APP_DIR,
+      timeoutMs: 240_000,
+    });
+
+    if (install.exitCode !== 0) {
+      throw new Error(
+        `Sandbox bootstrap failed (exit ${install.exitCode}): ${install.stderr || install.stdout}`
+      );
+    }
+  } else {
+    await safeRunCommand(sandbox, `npx prisma generate && npx prisma db push`, {
+      cwd: APP_DIR,
+      timeoutMs: 60_000,
+    });
+  }
+
+  await safeRunCommand(
+    sandbox,
+    `git init && git config user.email "agent@appforge.local" && git config user.name "AppForge Agent" && git add -A && (git diff --cached --quiet || git commit -m "init starter app")`,
+    { cwd: APP_DIR, timeoutMs: 30_000 }
+  );
+
+  await startOrRestartDevServer(sandbox);
+}
+
+export async function connectExistingSandbox(
+  sandboxId: string
+): Promise<SandboxSession | null> {
+  try {
+    const sandbox = await Sandbox.connect(sandboxId, {
+      apiKey: getApiKey(),
+    });
+    await sandbox.setTimeout(SANDBOX_TIMEOUT_MS);
+    const previewUrl = `https://${sandbox.getHost(3000)}`;
+    return { sandbox, sandboxId: sandbox.sandboxId, previewUrl };
+  } catch {
+    return null;
+  }
+}
+
+export async function getOrCreateSandbox(
+  projectId: string,
+  requestedSandboxId?: string | null,
+  snapshotKey?: string | null
+): Promise<SandboxSession> {
+  const locks = getBootLocks();
+  const existingLock = locks.get(projectId);
+  if (existingLock) {
+    return existingLock;
+  }
+
+  const bootPromise = (async (): Promise<SandboxSession> => {
+    const cache = getSandboxCache();
+    const candidateId =
+      requestedSandboxId || cache.get(projectId)?.sandboxId || null;
+
+    const templateId = process.env.E2B_TEMPLATE_ID?.trim();
+
+    if (candidateId) {
+      const existing = await connectExistingSandbox(candidateId);
+      // Skip older locked sandboxes OR old 512MB base sandboxes when a 2GB template is configured
+      if (existing && !existing.sandbox.trafficAccessToken) {
+        let ramOk = true;
+        if (templateId) {
+          const memCheck = await safeRunCommand(
+            existing.sandbox,
+            `free -m | awk '/^Mem:/ {print $2}'`,
+            { cwd: "/home/user", timeoutMs: 8_000 }
+          );
+          const totalMb = parseInt(memCheck.stdout.trim(), 10);
+          if (!Number.isNaN(totalMb) && totalMb < 1000) {
+            ramOk = false;
+          }
+        }
+        if (ramOk) {
+          await bootstrapStarterApp(existing.sandbox);
+          cache.set(projectId, {
+            sandboxId: existing.sandboxId,
+            previewUrl: existing.previewUrl,
+            bootstrapped: true,
+          });
+          return existing;
+        }
+      }
+    }
+
+    const createOpts = {
+      apiKey: getApiKey(),
+      timeoutMs: SANDBOX_TIMEOUT_MS,
+      network: {
+        allowPublicTraffic: true,
+      },
+    };
+    const sandbox = templateId
+      ? await Sandbox.create(templateId, createOpts)
+      : await Sandbox.create(createOpts);
+
+    await bootstrapStarterApp(sandbox);
+
+    let restoredFromSnapshot = false;
+    if (snapshotKey) {
+      restoredFromSnapshot = await restoreProjectSnapshot(sandbox, snapshotKey);
+    }
+
+    const previewUrl = `https://${sandbox.getHost(3000)}`;
+
+    cache.set(projectId, {
+      sandboxId: sandbox.sandboxId,
+      previewUrl,
+      bootstrapped: true,
+    });
+
+    return {
+      sandbox,
+      sandboxId: sandbox.sandboxId,
+      previewUrl,
+      restoredFromSnapshot,
+    };
+  })();
+
+  locks.set(projectId, bootPromise);
+  try {
+    return await bootPromise;
+  } finally {
+    locks.delete(projectId);
+  }
+}
+
+export async function listAppFiles(sandbox: Sandbox): Promise<string[]> {
+  const res = await safeRunCommand(
+    sandbox,
+    `find . -maxdepth 5 -type f \
+      -not -path "./node_modules/*" \
+      -not -path "./.next/*" \
+      -not -path "./.git/*" \
+      -not -name "package-lock.json" \
+      -not -name "*.db" \
+      -not -name "*.db-journal" \
+      | sed 's|^\\./||' | sort`,
+    { cwd: APP_DIR, timeoutMs: 15_000 }
+  );
+
+  if (res.exitCode !== 0) {
+    return [];
+  }
+
+  return res.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+export async function readAppFile(
+  sandbox: Sandbox,
+  relativePath: string
+): Promise<string> {
+  const fullPath = resolveAppPath(relativePath);
+  return sandbox.files.read(fullPath);
+}
+
+export async function writeAppFile(
+  sandbox: Sandbox,
+  relativePath: string,
+  content: string
+): Promise<void> {
+  const fullPath = resolveAppPath(relativePath);
+  const dir = path.posix.dirname(fullPath);
+  await safeRunCommand(sandbox, `mkdir -p "${dir}"`, {
+    cwd: APP_DIR,
+    timeoutMs: 10_000,
+  });
+  await sandbox.files.write(fullPath, content);
+}
+
+export async function deleteAppFile(
+  sandbox: Sandbox,
+  relativePath: string
+): Promise<void> {
+  const fullPath = resolveAppPath(relativePath);
+  await sandbox.files.remove(fullPath);
+}
+
+export async function readDevLogs(sandbox: Sandbox): Promise<string[]> {
+  const res = await safeRunCommand(
+    sandbox,
+    `tail -n 80 ${DEV_LOG_PATH} 2>/dev/null || echo "[sandbox] No Next.js dev logs yet."`,
+    { cwd: APP_DIR, timeoutMs: 10_000 }
+  );
+  return res.stdout
+    .split(/\r?\n/)
+    .filter((line) => line.length > 0);
+}
+
+export async function commitCheckpoint(
+  sandbox: Sandbox,
+  message: string
+): Promise<string | null> {
+  const safeMsg = message.replace(/["`$\\]/g, "").slice(0, 72) || "agent update";
+  const res = await safeRunCommand(
+    sandbox,
+    `git add -A && (git diff --cached --quiet || git commit -m "${safeMsg}") && git rev-parse --short HEAD`,
+    { cwd: APP_DIR, timeoutMs: 15_000 }
+  );
+  const hash = res.stdout.trim().split(/\r?\n/).pop() ?? null;
+  return hash || null;
+}
+
+export async function getGitHistory(
+  sandbox: Sandbox,
+  limit = 15
+): Promise<GitCommitInfo[]> {
+  const res = await safeRunCommand(
+    sandbox,
+    `git log -n ${limit} --pretty=format:"%h||%s||%cr" 2>/dev/null || true`,
+    { cwd: APP_DIR, timeoutMs: 10_000 }
+  );
+
+  if (!res.stdout.trim()) return [];
+
+  return res.stdout
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => {
+      const [hash, message, relativeTime] = line.split("||");
+      return {
+        hash: (hash || "").trim(),
+        message: (message || "checkpoint").trim(),
+        relativeTime: (relativeTime || "").trim(),
+      };
+    })
+    .filter((item) => Boolean(item.hash));
+}
+
+export async function rollbackToCommit(
+  sandbox: Sandbox,
+  targetHash?: string
+): Promise<{ ok: boolean; commitHash: string | null; error?: string }> {
+  const history = await getGitHistory(sandbox, 20);
+  if (history.length < 2) {
+    return {
+      ok: false,
+      commitHash: history[0]?.hash ?? null,
+      error: "Nothing to undo yet — you are at the initial checkpoint.",
+    };
+  }
+
+  const chosen = targetHash
+    ? targetHash.replace(/[^a-f0-9]/gi, "")
+    : history[1].hash;
+
+  if (!chosen) {
+    return { ok: false, commitHash: null, error: "Invalid commit hash." };
+  }
+
+  const reset = await safeRunCommand(
+    sandbox,
+    `git reset --hard ${chosen} && git clean -fd -e node_modules -e .next -e prisma/dev.db && npx prisma generate && npx prisma db push`,
+    { cwd: APP_DIR, timeoutMs: 60_000 }
+  );
+
+  if (reset.exitCode !== 0) {
+    return {
+      ok: false,
+      commitHash: null,
+      error: reset.stderr || reset.stdout || "Git rollback failed.",
+    };
+  }
+
+  await startOrRestartDevServer(sandbox);
+  return { ok: true, commitHash: chosen };
+}
+
+export async function killSandbox(
+  projectId: string,
+  sandboxId?: string | null
+): Promise<void> {
+  const cache = getSandboxCache();
+  const targetId = sandboxId || cache.get(projectId)?.sandboxId || null;
+  cache.delete(projectId);
+
+  if (!targetId || !isE2BConfigured()) return;
+  try {
+    await Sandbox.kill(targetId, { apiKey: getApiKey() });
+  } catch {
+    // Sandbox may already be stopped/expired
+  }
+}
+
+export async function createProjectZipBuffer(sandbox: Sandbox): Promise<Buffer> {
+  const pyScript = `
+import os, zipfile, base64
+root = "${APP_DIR}"
+out = "/tmp/appforge-export.zip"
+skip_dirs = {"node_modules", ".next", ".git"}
+skip_exts = (".db", ".db-journal")
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+        for f in filenames:
+            if f == "package-lock.json" or f.endswith(skip_exts):
+                continue
+            full = os.path.join(dirpath, f)
+            rel = os.path.relpath(full, root)
+            zf.write(full, rel)
+with open(out, "rb") as fp:
+    print(base64.b64encode(fp.read()).decode("ascii"))
+`.trim();
+
+  const res = await safeRunCommand(
+    sandbox,
+    `python3 - <<'PY'\n${pyScript}\nPY`,
+    { cwd: "/home/user", timeoutMs: 45_000 }
+  );
+
+  if (res.exitCode !== 0 || !res.stdout.trim()) {
+    throw new Error(res.stderr || "Failed to generate ZIP export inside sandbox.");
+  }
+
+  return Buffer.from(res.stdout.trim(), "base64");
+}
