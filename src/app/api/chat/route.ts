@@ -38,6 +38,7 @@ import {
   startOrRestartDevServer,
   writeAppFile,
 } from "@/lib/sandbox/e2b";
+import { SANDBOX_UI_KIT_FILES } from "@/lib/sandbox/starter-template";
 import { saveProjectSnapshot } from "@/lib/sandbox/snapshot";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type { AgentToolStep, ModelChoice, TaskKind } from "@/lib/types";
@@ -588,9 +589,19 @@ export async function POST(request: Request) {
 
           let filesChanged = false;
           let prismaChanged = false;
-          let usesThreeJs = false;
+          let needsUiKitFiles = false;
+          const requestedPackages = new Set<string>();
           let finalSummary = "";
           const writtenFilePaths = new Set<string>();
+
+          const AUTO_PACKAGE_VERSIONS: Record<string, string[]> = {
+            recharts: ["recharts@2.15.0"],
+            "framer-motion": ["framer-motion@11.15.0"],
+            clsx: ["clsx@2.1.1"],
+            "tailwind-merge": ["tailwind-merge@2.6.0"],
+            "date-fns": ["date-fns@4.1.0"],
+            three: ["three@0.170.0", "@types/three@0.170.0"],
+          };
 
           const applyParsedOutput = async (rawText: string) => {
             const parsedOut = parseAgentOutput(rawText);
@@ -643,11 +654,20 @@ export async function POST(request: Request) {
                 prismaChanged = true;
               }
               if (
-                /from\s+["']three(\/|["'])|require\(["']three["']\)/.test(
-                  file.content
-                )
+                file.content.includes("@/components/ui/") ||
+                file.content.includes("@/lib/utils")
               ) {
-                usesThreeJs = true;
+                needsUiKitFiles = true;
+                requestedPackages.add("clsx");
+                requestedPackages.add("tailwind-merge");
+              }
+              for (const pkgName of Object.keys(AUTO_PACKAGE_VERSIONS)) {
+                const pkgRegex = new RegExp(
+                  `from\\s+["']${pkgName}(?:/|["'])|require\\(["']${pkgName}["']\\)`
+                );
+                if (pkgRegex.test(file.content)) {
+                  requestedPackages.add(pkgName);
+                }
               }
               emitStep({
                 id: writeId,
@@ -1001,24 +1021,44 @@ Output ONLY the remaining/updated \`<appforge_file path="...">...</appforge_file
 
           // 4. Deterministic Verify & Self-Heal Loop (up to 2 automatic fix cycles)
           if (filesChanged) {
-            // Auto-install Three.js 3D engine if any generated game imports "three"
-            if (usesThreeJs) {
-              const checkThree = await safeRunCommand(
-                sandbox,
-                `[ -d node_modules/three ] && [ -d node_modules/@types/three ] && echo "OK" || echo "MISSING"`,
-                { timeoutMs: 10_000 }
-              );
-              if (checkThree.stdout.trim() !== "OK") {
-                const installId = `install-three-${Date.now()}`;
+            // Ensure UI Kit primitives exist on older restored sandboxes if referenced
+            if (needsUiKitFiles) {
+              const currentFiles = new Set(await listAppFiles(sandbox));
+              for (const uiFile of SANDBOX_UI_KIT_FILES) {
+                if (!currentFiles.has(uiFile.path)) {
+                  await writeAppFile(sandbox, uiFile.path, uiFile.content);
+                }
+              }
+            }
+
+            // Auto-install any imported UI/chart/motion/3D packages missing from node_modules
+            if (requestedPackages.size > 0) {
+              const missingSpecs: string[] = [];
+              for (const pkg of requestedPackages) {
+                const check = await safeRunCommand(
+                  sandbox,
+                  `[ -d "node_modules/${pkg}" ] && echo "OK" || echo "MISSING"`,
+                  { timeoutMs: 8_000 }
+                );
+                if (check.stdout.trim() !== "OK") {
+                  missingSpecs.push(...(AUTO_PACKAGE_VERSIONS[pkg] ?? [pkg]));
+                }
+              }
+
+              if (missingSpecs.length > 0) {
+                const uniqueSpecs = Array.from(new Set(missingSpecs));
+                const installId = `install-pkgs-${Date.now()}`;
                 emitStep({
                   id: installId,
                   toolName: "run_command",
-                  label: "Installing 3D game engine (three)...",
+                  label: `Installing UI & engine libraries (${uniqueSpecs
+                    .map((s) => s.split("@")[0] || s)
+                    .join(", ")})...`,
                   status: "running",
                 });
                 const inst = await safeRunCommand(
                   sandbox,
-                  "npm install three@0.170.0 @types/three@0.170.0 --no-audit --no-fund",
+                  `npm install ${uniqueSpecs.join(" ")} --no-audit --no-fund`,
                   { timeoutMs: 120_000 }
                 );
                 emitStep({
@@ -1026,8 +1066,8 @@ Output ONLY the remaining/updated \`<appforge_file path="...">...</appforge_file
                   toolName: "run_command",
                   label:
                     inst.exitCode === 0
-                      ? "Installed 3D game engine (three)"
-                      : "3D engine install returned warnings",
+                      ? "Installed UI & engine libraries"
+                      : "Package install returned warnings",
                   status: inst.exitCode === 0 ? "done" : "error",
                   detail:
                     inst.exitCode === 0

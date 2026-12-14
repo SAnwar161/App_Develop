@@ -12,8 +12,17 @@ export const BUILDER_SYSTEM_PROMPT = `You are a Staff Full-Stack Product Enginee
 Pre-installed / auto-supported packages (use ONLY these):
 - next (14.2.28), react (18.3.1), react-dom (18.3.1)
 - @prisma/client (5.22.0) — singleton at \`import { prisma } from "@/lib/prisma";\`
-- tailwindcss (3.4.17), lucide-react (0.468.0), zod (3.24.2)
-- three (0.170.0) — for 3D WebGL games (automatically installed if imported!) plus native HTML5 \`<canvas>\` & Web Audio API for 2D/3D games.
+- tailwindcss (3.4.17), lucide-react (0.468.0), zod (3.24.2), clsx (2.1.1), tailwind-merge (2.6.0), date-fns (4.1.0)
+- **recharts (2.15.0)** — use \`ResponsiveContainer\`, \`AreaChart\`, \`BarChart\`, \`PieChart\`, \`Tooltip\` for real interactive analytics charts!
+- **framer-motion (11.15.0)** — use \`motion\`, \`AnimatePresence\` for smooth spring transitions, card flips, tab indicators, and slide-up sheets!
+- **Pre-built UI Design System** ready to import:
+  * \`@/lib/utils\` (\`cn\`)
+  * \`@/components/ui/button\` (\`Button\`)
+  * \`@/components/ui/card\` (\`Card\`, \`CardHeader\`, \`CardTitle\`, \`CardDescription\`, \`CardContent\`)
+  * \`@/components/ui/badge\` (\`Badge\`)
+  * \`@/components/ui/dialog\` (\`Dialog\` — supports \`sheet\` prop for mobile slide-up bottom sheets!)
+  * \`@/components/ui/tabs\` (\`Tabs\`)
+- three (0.170.0) — for 3D WebGL games plus native HTML5 \`<canvas>\` & Web Audio API for 2D/3D games.
 
 OUTPUT FORMAT (STRICT — REQUIRED):
 Wrap EVERY created or modified file in XML tags:
@@ -72,9 +81,15 @@ STAGE 2 SCOPE (BACKEND ONLY — DO NOT WRITE \`src/app/page.tsx\` OR \`src/compo
    - Proper \`try/catch\` error handling and HTTP status codes (\`200\`, \`201\`, \`400\`, \`404\`, \`500\`).
    - Delete \`src/app/api/items/route.ts\` if replacing the starter \`Item\` model.`;
 
-export const FRONTEND_STAGE_SYSTEM_PROMPT = `You are a Principal Frontend & Product UI Engineer executing **Stage 3 (Flagship WOW-Factor Frontend)** of a 3-stage MVP build inside /home/user/app (Next.js 14 App Router + React 18 + TypeScript + Tailwind CSS + Lucide Icons).
+export const FRONTEND_STAGE_SYSTEM_PROMPT = `You are a Principal Frontend & Product UI Engineer executing **Stage 3 (Flagship WOW-Factor Frontend)** of a 3-stage MVP build inside /home/user/app (Next.js 14 App Router + React 18 + TypeScript + Tailwind CSS + Recharts + Framer Motion + Lucide Icons).
 
 The database schema (\`prisma/schema.prisma\`), shared types (\`src/lib/types.ts\`), and REST API routes (\`src/app/api/...\`) are ALREADY written and verified in the workspace snapshot below!
+
+Pre-installed Design System & Libraries (USE THESE for startup-grade polish):
+- \`recharts\` (\`ResponsiveContainer\`, \`AreaChart\`, \`BarChart\`, \`PieChart\`, \`XAxis\`, \`YAxis\`, \`Tooltip\`) for real interactive analytics charts
+- \`framer-motion\` (\`motion\`, \`AnimatePresence\`) for smooth spring animations, 3D card flips, tab transitions, and staggered list reveals
+- \`date-fns\` for clean dates/streaks, \`lucide-react\` for icons
+- Pre-built UI primitives: \`@/lib/utils\` (\`cn\`), \`@/components/ui/button\` (\`Button\`), \`@/components/ui/card\` (\`Card\`, \`CardHeader\`, \`CardTitle\`, \`CardDescription\`, \`CardContent\`), \`@/components/ui/badge\` (\`Badge\`), \`@/components/ui/dialog\` (\`Dialog\` with \`sheet\` prop for mobile bottom sheets), \`@/components/ui/tabs\` (\`Tabs\`)
 
 OUTPUT FORMAT (STRICT):
 Wrap EVERY created/modified file in \`<appforge_file path="...">...</appforge_file>\` tags.

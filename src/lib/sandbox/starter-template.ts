@@ -3,6 +3,314 @@ export interface StarterFile {
   content: string;
 }
 
+export const SANDBOX_UI_KIT_FILES: StarterFile[] = [
+  {
+    path: "src/lib/utils.ts",
+    content: `import { clsx, type ClassValue } from "clsx";
+import { twMerge } from "tailwind-merge";
+
+export function cn(...inputs: ClassValue[]) {
+  return twMerge(clsx(inputs));
+}
+`,
+  },
+  {
+    path: "src/components/ui/button.tsx",
+    content: `"use client";
+
+import * as React from "react";
+import { cn } from "@/lib/utils";
+
+export interface ButtonProps
+  extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: "primary" | "secondary" | "outline" | "ghost" | "danger";
+  size?: "sm" | "md" | "lg" | "icon";
+}
+
+const VARIANT_CLASSES: Record<NonNullable<ButtonProps["variant"]>, string> = {
+  primary:
+    "bg-indigo-600 text-white shadow-sm hover:bg-indigo-500 active:scale-[0.98]",
+  secondary:
+    "bg-slate-100 text-slate-900 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700",
+  outline:
+    "border border-slate-300 bg-transparent text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800",
+  ghost:
+    "bg-transparent text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800",
+  danger:
+    "bg-rose-600 text-white shadow-sm hover:bg-rose-500 active:scale-[0.98]",
+};
+
+const SIZE_CLASSES: Record<NonNullable<ButtonProps["size"]>, string> = {
+  sm: "h-8 rounded-lg px-3 text-xs",
+  md: "h-10 rounded-xl px-4 text-sm",
+  lg: "h-12 rounded-xl px-5 text-sm",
+  icon: "h-10 w-10 rounded-xl p-0",
+};
+
+export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
+  ({ className, variant = "primary", size = "md", type = "button", ...props }, ref) => (
+    <button
+      ref={ref}
+      type={type}
+      className={cn(
+        "inline-flex items-center justify-center gap-2 font-medium transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:pointer-events-none disabled:opacity-50",
+        VARIANT_CLASSES[variant],
+        SIZE_CLASSES[size],
+        className
+      )}
+      {...props}
+    />
+  )
+);
+Button.displayName = "Button";
+`,
+  },
+  {
+    path: "src/components/ui/card.tsx",
+    content: `import * as React from "react";
+import { cn } from "@/lib/utils";
+
+export function Card({
+  className,
+  ...props
+}: React.HTMLAttributes<HTMLDivElement>) {
+  return (
+    <div
+      className={cn(
+        "rounded-2xl border border-slate-200/80 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900",
+        className
+      )}
+      {...props}
+    />
+  );
+}
+
+export function CardHeader({
+  className,
+  ...props
+}: React.HTMLAttributes<HTMLDivElement>) {
+  return <div className={cn("flex flex-col gap-1 p-5", className)} {...props} />;
+}
+
+export function CardTitle({
+  className,
+  ...props
+}: React.HTMLAttributes<HTMLHeadingElement>) {
+  return (
+    <h3
+      className={cn(
+        "text-base font-semibold tracking-tight text-slate-900 dark:text-white",
+        className
+      )}
+      {...props}
+    />
+  );
+}
+
+export function CardDescription({
+  className,
+  ...props
+}: React.HTMLAttributes<HTMLParagraphElement>) {
+  return (
+    <p
+      className={cn("text-xs text-slate-500 dark:text-slate-400", className)}
+      {...props}
+    />
+  );
+}
+
+export function CardContent({
+  className,
+  ...props
+}: React.HTMLAttributes<HTMLDivElement>) {
+  return <div className={cn("px-5 pb-5", className)} {...props} />;
+}
+`,
+  },
+  {
+    path: "src/components/ui/badge.tsx",
+    content: `import * as React from "react";
+import { cn } from "@/lib/utils";
+
+export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
+  variant?: "default" | "success" | "warning" | "danger" | "info";
+}
+
+const BADGE_VARIANTS: Record<NonNullable<BadgeProps["variant"]>, string> = {
+  default:
+    "bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700",
+  success:
+    "bg-emerald-500/15 text-emerald-700 border-emerald-500/30 dark:text-emerald-300",
+  warning:
+    "bg-amber-500/15 text-amber-700 border-amber-500/30 dark:text-amber-300",
+  danger:
+    "bg-rose-500/15 text-rose-700 border-rose-500/30 dark:text-rose-300",
+  info: "bg-indigo-500/15 text-indigo-700 border-indigo-500/30 dark:text-indigo-300",
+};
+
+export function Badge({
+  className,
+  variant = "default",
+  ...props
+}: BadgeProps) {
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium",
+        BADGE_VARIANTS[variant],
+        className
+      )}
+      {...props}
+    />
+  );
+}
+`,
+  },
+  {
+    path: "src/components/ui/dialog.tsx",
+    content: `"use client";
+
+import * as React from "react";
+import { X } from "lucide-react";
+import { cn } from "@/lib/utils";
+
+export interface DialogProps {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  description?: string;
+  sheet?: boolean;
+  className?: string;
+  children: React.ReactNode;
+}
+
+export function Dialog({
+  open,
+  onClose,
+  title,
+  description,
+  sheet = false,
+  className,
+  children,
+}: DialogProps) {
+  React.useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      className={cn(
+        "fixed inset-0 z-50 flex bg-black/60 backdrop-blur-sm",
+        sheet
+          ? "items-end justify-center sm:items-center sm:p-4"
+          : "items-center justify-center p-4"
+      )}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        className={cn(
+          "max-h-[90vh] w-full overflow-y-auto border border-slate-200 bg-white text-slate-900 shadow-2xl dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100",
+          sheet
+            ? "max-w-md rounded-t-3xl p-5 sm:rounded-2xl"
+            : "max-w-lg rounded-2xl p-6",
+          className
+        )}
+      >
+        <div className="mb-4 flex items-start justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold">{title}</h2>
+            {description && (
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                {description}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close dialog"
+            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+`,
+  },
+  {
+    path: "src/components/ui/tabs.tsx",
+    content: `"use client";
+
+import * as React from "react";
+import { cn } from "@/lib/utils";
+
+export interface TabOption<T extends string> {
+  value: T;
+  label: string;
+  count?: number;
+}
+
+export function Tabs<T extends string>({
+  items,
+  value,
+  onChange,
+  className,
+}: {
+  items: TabOption<T>[];
+  value: T;
+  onChange: (next: T) => void;
+  className?: string;
+}) {
+  return (
+    <div
+      className={cn(
+        "inline-flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-800/80",
+        className
+      )}
+    >
+      {items.map((item) => {
+        const active = item.value === value;
+        return (
+          <button
+            key={item.value}
+            type="button"
+            onClick={() => onChange(item.value)}
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all",
+              active
+                ? "bg-white text-slate-900 shadow-sm dark:bg-slate-950 dark:text-white"
+                : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+            )}
+          >
+            <span>{item.label}</span>
+            {typeof item.count === "number" && (
+              <span className="rounded-full bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
+                {item.count}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+`,
+  },
+];
+
 export const SANDBOX_STARTER_FILES: StarterFile[] = [
   {
     path: "package.json",
@@ -19,10 +327,15 @@ export const SANDBOX_STARTER_FILES: StarterFile[] = [
         },
         dependencies: {
           "@prisma/client": "5.22.0",
+          clsx: "2.1.1",
+          "date-fns": "4.1.0",
+          "framer-motion": "11.15.0",
           "lucide-react": "0.468.0",
           next: "14.2.28",
           react: "18.3.1",
           "react-dom": "18.3.1",
+          recharts: "2.15.0",
+          "tailwind-merge": "2.6.0",
           three: "0.170.0",
           zod: "3.24.2",
         },
@@ -154,6 +467,7 @@ if (process.env.NODE_ENV !== "production") {
 }
 `,
   },
+  ...SANDBOX_UI_KIT_FILES,
   {
     path: "src/app/globals.css",
     content: `@tailwind base;
@@ -204,7 +518,7 @@ export default function HomePage() {
         Your Full-Stack Sandbox Is Live
       </h1>
       <p className="mt-2 text-sm text-slate-400">
-        Next.js App Router + Tailwind CSS + Prisma SQLite ready for AI generation.
+        Next.js App Router + Tailwind CSS + Recharts + Framer Motion + Prisma SQLite ready for AI generation.
       </p>
     </main>
   );
