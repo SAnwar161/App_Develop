@@ -372,6 +372,11 @@ export function GitHubPushModal({
                   <ExternalLink className="h-3 w-3" />
                 </a>
               </div>
+              <p className="pt-1 text-[11px] text-emerald-200/85">
+                <strong>Next step:</strong> Open your repository to inspect or
+                clone the code, or click <strong>Deploy</strong> /{" "}
+                <strong>Expo iOS/Android</strong> in the workspace to publish.
+              </p>
             </div>
           )}
 

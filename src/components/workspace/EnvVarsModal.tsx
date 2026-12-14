@@ -400,9 +400,16 @@ export function EnvVarsModal({
           )}
 
           {statusMessage && (
-            <div className="flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
-              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-              <span>{statusMessage}</span>
+            <div className="space-y-1 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2.5 text-xs text-emerald-200">
+              <div className="flex items-center gap-2 font-medium">
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                <span>{statusMessage}</span>
+              </div>
+              <p className="pl-5 text-[11px] text-emerald-200/80">
+                <strong>Next step:</strong> Close this modal to test your
+                auto-reloaded preview, or click <strong>Deploy</strong> in the
+                top bar to ship with these secrets live.
+              </p>
             </div>
           )}
 

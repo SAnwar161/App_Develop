@@ -44,6 +44,7 @@ import { STARTER_WORKSPACE_FILES } from "@/lib/starter-files";
 import { EnvVarsModal } from "@/components/workspace/EnvVarsModal";
 import { ExpoExportModal } from "@/components/workspace/ExpoExportModal";
 import { GitHubPushModal } from "@/components/workspace/GitHubPushModal";
+import { GuidedNextStepBar } from "@/components/workspace/GuidedNextStepBar";
 import { QrPreviewPopover } from "@/components/workspace/QrPreviewPopover";
 import type {
   AgentToolStep,
@@ -113,6 +114,7 @@ export function WorkspaceIDE({
   const [agentStatus, setAgentStatus] = useState<string | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
   const chatFileInputRef = useRef<HTMLInputElement>(null);
+  const chatInputRef = useRef<HTMLTextAreaElement>(null);
 
   // Clarifying interview state
   const [interviewLoading, setInterviewLoading] = useState(false);
@@ -1596,6 +1598,30 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
         </div>
       </header>
 
+      {/* Guided Step-by-Step Progress & Next Step Bar */}
+      <GuidedNextStepBar
+        interviewDone={interviewDone}
+        hasMessages={messages.length > 0}
+        isStreaming={isStreaming}
+        sandboxReady={sandboxState === "ready"}
+        hasRuntimeError={Boolean(activeRuntimeError)}
+        deployUrl={deployReadyState === "READY" ? deployUrl : null}
+        deploying={deploying}
+        onStartBuilding={() => {
+          setInterviewDone(true);
+          void sendMessageToAgent(
+            `Build the complete full-stack Next.js + Tailwind + Prisma app now: "${initialPrompt}"`,
+            "scaffold"
+          );
+        }}
+        onFixError={() => void handleAutoFixRuntimeError()}
+        onOpenSecrets={() => setShowEnvModal(true)}
+        onOpenDeploy={() => setShowDeployMenu(true)}
+        onOpenGitHub={() => setShowGitHubModal(true)}
+        onOpenExpo={() => setShowExpoModal(true)}
+        onFocusChat={() => chatInputRef.current?.focus()}
+      />
+
       {/* Split-Pane Main Body */}
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         {/* LEFT PANE: Chat & Clarifying Interview */}
@@ -1826,6 +1852,80 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
                 </div>
               );
             })}
+            {interviewDone &&
+              !isStreaming &&
+              messages.length > 0 &&
+              messages[messages.length - 1]?.role === "assistant" && (
+                <div className="rounded-xl border border-indigo-500/25 bg-indigo-500/5 p-3 text-xs">
+                  <p className="font-semibold text-indigo-200">
+                    What to do next:
+                  </p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
+                    {activeRuntimeError
+                      ? "1) Click Fix Error Automatically above to resolve the runtime issue, then test your preview."
+                      : !deployUrl
+                        ? "1) Test your live preview on the right. 2) Ask chat below for any design/feature tweaks or add API keys in Secrets. 3) When happy, click Deploy Live to publish a permanent URL."
+                        : "Your app is live! Open your deployed link, scan the QR code to preview on your phone, push your code to GitHub, or click Expo iOS/Android to package for Play Store & App Store."}
+                  </p>
+                  <div className="mt-2.5 flex flex-wrap gap-1.5">
+                    {!deployUrl ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setShowDeployMenu(true)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                        >
+                          <Rocket className="h-3 w-3" />
+                          Deploy Live
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowEnvModal(true)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1 text-[11px] text-slate-200 hover:border-slate-500"
+                        >
+                          <KeyRound className="h-3 w-3 text-amber-400" />
+                          Add Secrets
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <a
+                          href={deployUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                        >
+                          Open Live App
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => setShowExpoModal(true)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
+                        >
+                          <Smartphone className="h-3 w-3" />
+                          Expo iOS/Android
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowGitHubModal(true)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1 text-[11px] text-slate-200 hover:border-slate-500"
+                        >
+                          <GitBranch className="h-3 w-3 text-sky-400" />
+                          Push GitHub
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => chatInputRef.current?.focus()}
+                      className="rounded-lg border border-border bg-surface px-2.5 py-1 text-[11px] text-slate-300 hover:text-white"
+                    >
+                      Request a Tweak
+                    </button>
+                  </div>
+                </div>
+              )}
             <div ref={chatEndRef} />
           </div>
 
@@ -1988,6 +2088,7 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
 
             <div className="flex items-end gap-2">
               <textarea
+                ref={chatInputRef}
                 rows={2}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}

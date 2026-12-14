@@ -312,6 +312,16 @@ export function PromptLauncher({
             );
           })}
         </div>
+
+        {/* Guided Next-Step Hint */}
+        <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-indigo-500/20 bg-indigo-500/5 px-3 py-1.5 text-[11px] text-slate-300">
+          <span>
+            <strong className="text-indigo-300">Next step:</strong>{" "}
+            {prompt.trim().length >= 3 || attachedImages.length > 0
+              ? `Click "Build ${activePreset.shortLabel}" to run a 30-second clarifying interview and boot your live workspace.`
+              : "Type your idea above, pick a sample prompt below, or open Templates on the left — then click Build."}
+          </span>
+        </div>
       </form>
 
       {error && (

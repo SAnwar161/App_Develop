@@ -520,6 +520,12 @@ export function ExpoExportModal({
                   <ExternalLink className="h-3.5 w-3.5" />
                 </a>
               )}
+              <p className="text-[11px] text-emerald-200/85">
+                <strong>Next step:</strong>{" "}
+                {pushedRepoUrl
+                  ? "Clone your Expo repo (or connect it on expo.dev), run `npm install && npx expo start` to test on your phone, then run `npx eas build --platform all --profile production` for Play Store & App Store."
+                  : "Unzip the downloaded folder, run `npm install && npx expo start` to test on your phone with Expo Go, then run `npx eas build --platform all --profile production` to build Play Store (.aab) & iOS (.ipa) files."}
+              </p>
             </div>
           )}
 

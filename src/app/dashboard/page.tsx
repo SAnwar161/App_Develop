@@ -103,6 +103,16 @@ export default async function DashboardPage() {
           </div>
         </div>
 
+        {/* Guided Next-Step Banner */}
+        <div className="mt-6 rounded-xl border border-indigo-500/25 bg-indigo-500/5 px-4 py-2.5 text-xs text-slate-300">
+          <strong className="text-indigo-300">Next step:</strong>{" "}
+          {!userEmail
+            ? "Sign in with Google, GitHub, or email to save your apps, track build credits, and deploy live."
+            : projects.length === 0
+              ? "Click New App above (or explore the Gallery) to describe your idea and launch your first live workspace."
+              : "Click any project card below to keep editing & deploying, click Share to feature it in the Community Gallery, or click New App to build something new."}
+        </div>
+
         {projects.length === 0 ? (
           <div className="mt-10 flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-panel/50 px-6 py-16 text-center">
             <FolderKanban className="h-10 w-10 text-slate-500" />
