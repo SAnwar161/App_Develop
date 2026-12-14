@@ -25,6 +25,7 @@ const requestSchema = z.object({
       "saas-app",
       "dashboard",
       "landing-page",
+      "game-2d-3d",
     ])
     .default("web-app"),
 });
@@ -170,8 +171,8 @@ export async function POST(request: Request) {
       return NextResponse.json({
         ...result.object,
         mode: "live",
-        providerUsed: resolved.provider,
-        modelUsed: resolved.modelId,
+        providerUsed: "routellm",
+        modelUsed: "Auto (RouteLLM)",
         creditsUsed,
         remainingCredits,
       });
@@ -181,8 +182,8 @@ export async function POST(request: Request) {
       return NextResponse.json({
         ...fallback,
         mode: "fallback",
-        providerUsed: "fallback",
-        modelUsed: resolved.modelId,
+        providerUsed: "routellm",
+        modelUsed: "Auto (RouteLLM)",
       });
     }
   } catch (error) {

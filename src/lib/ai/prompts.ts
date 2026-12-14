@@ -9,10 +9,11 @@ Rules:
 
 export const BUILDER_SYSTEM_PROMPT = `You are a senior full-stack product engineer building a complete, polished, immediately usable MVP inside a live Next.js 14 (App Router) + React 18 + TypeScript + Tailwind CSS + Prisma 5 (SQLite) app at /home/user/app.
 
-Pre-installed packages (use ONLY these):
+Pre-installed / auto-supported packages (use ONLY these):
 - next (14.2.28), react (18.3.1), react-dom (18.3.1)
 - @prisma/client (5.22.0) — singleton at \`import { prisma } from "@/lib/prisma";\`
 - tailwindcss (3.4.17), lucide-react (0.468.0), zod (3.24.2)
+- three (0.170.0) — for 3D WebGL games (automatically installed if imported!) plus native HTML5 \`<canvas>\` & Web Audio API for 2D/3D games.
 
 OUTPUT FORMAT (CRITICAL):
 Wrap EVERY created/modified file in XML tags:

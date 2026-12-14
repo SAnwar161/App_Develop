@@ -101,10 +101,16 @@ export default async function ProjectPage({
               id: m.id,
               role: m.role as "user" | "assistant",
               content: m.content,
-              providerUsed: m.provider_used ?? undefined,
-              modelUsed: m.model_used ?? undefined,
+              providerUsed: m.role === "assistant" ? "routellm" : undefined,
+              modelUsed: m.role === "assistant" ? "Auto (RouteLLM)" : undefined,
               toolSteps: Array.isArray(m.tool_calls_json)
-                ? (m.tool_calls_json as AgentToolStep[])
+                ? (m.tool_calls_json as AgentToolStep[]).map((step) => ({
+                    ...step,
+                    label: step.label.replace(
+                      /\bwith\s+(gemini|groq|grok)\b(?:\s*\([^)]*\))?/gi,
+                      "with Auto (RouteLLM)"
+                    ),
+                  }))
                 : undefined,
               createdAt: m.created_at,
             }));

@@ -69,7 +69,7 @@ export async function GET() {
 
   for (const row of ledgerRows) {
     if (row.credits_delta >= 0) continue;
-    const key = row.provider || "unknown";
+    const key = "Auto (RouteLLM)";
     const existing = providerUsageMap.get(key) ?? {
       provider: key,
       creditsBurned: 0,

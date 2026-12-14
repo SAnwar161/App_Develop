@@ -269,11 +269,11 @@ export function AdminDashboardClient({ adminEmail }: { adminEmail: string }) {
                 <div className="flex items-center gap-2">
                   <Cpu className="h-4 w-4 text-indigo-400" />
                   <h2 className="text-sm font-semibold text-white">
-                    AI Provider Usage (Recent 500 Runs)
+                    AI Engine Usage (Recent 500 Runs)
                   </h2>
                 </div>
                 <span className="text-xs text-slate-400">
-                  Gemini vs. Groq / Grok
+                  Auto (RouteLLM)
                 </span>
               </div>
 
@@ -289,16 +289,11 @@ export function AdminDashboardClient({ adminEmail }: { adminEmail: string }) {
                       6,
                       Math.round((row.creditsBurned / maxProviderCredits) * 100)
                     );
-                    const barColor =
-                      row.provider === "gemini"
-                        ? "bg-indigo-500"
-                        : row.provider === "groq"
-                          ? "bg-amber-500"
-                          : "bg-emerald-500";
+                    const barColor = "bg-indigo-500";
                     return (
                       <div key={row.provider}>
                         <div className="mb-1 flex items-center justify-between text-xs">
-                          <span className="font-medium capitalize text-slate-200">
+                          <span className="font-medium text-slate-200">
                             {row.provider}
                           </span>
                           <span className="text-slate-400">

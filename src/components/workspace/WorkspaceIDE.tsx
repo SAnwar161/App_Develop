@@ -38,7 +38,6 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { MODEL_OPTIONS } from "@/lib/ai/models";
 import { getAppTypePreset, type AppBuildType } from "@/lib/app-types";
 import { compressImageFile } from "@/lib/image-utils";
 import { STARTER_WORKSPACE_FILES } from "@/lib/starter-files";
@@ -104,8 +103,7 @@ export function WorkspaceIDE({
   const [projectName, setProjectName] = useState(initialName);
   const [showDeleteMenu, setShowDeleteMenu] = useState(false);
   const [deletingProject, setDeletingProject] = useState(false);
-  const [modelChoice, setModelChoice] =
-    useState<ModelChoice>(initialModelChoice);
+  const modelChoice: ModelChoice = "auto";
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const [input, setInput] = useState("");
   const [attachedImages, setAttachedImages] = useState<string[]>([]);
@@ -555,9 +553,7 @@ export function WorkspaceIDE({
         if (res.ok && Array.isArray(data.questions)) {
           if (data.appName) setProjectName(data.appName);
           setQuestions(data.questions);
-          appendLog(
-            `Interview ready via ${data.providerUsed ?? "router"} (${data.modelUsed ?? "default"})`
-          );
+          appendLog("Interview ready via Auto (RouteLLM)");
         } else {
           setInterviewDone(true);
         }
@@ -931,11 +927,11 @@ export function WorkspaceIDE({
     setIsStreaming(true);
     setAgentStatus(
       activeImages
-        ? "Analyzing attached screenshot with Gemini Vision..."
-        : "Routing request to Groq / Gemini..."
+        ? "Analyzing attached screenshot with Auto (RouteLLM)..."
+        : "Routing request via Auto (RouteLLM)..."
     );
     appendLog(
-      `Dispatching "${task}" task${activeImages ? ` with ${activeImages.length} screenshot(s)` : ""} (selector: ${modelChoice})...`
+      `Dispatching "${task}" task${activeImages ? ` with ${activeImages.length} screenshot(s)` : ""} via Auto (RouteLLM)...`
     );
 
     const controller = new AbortController();
@@ -995,10 +991,8 @@ export function WorkspaceIDE({
             setAgentStatus(event.message);
             appendLog(event.message);
           } else if (event.type === "meta") {
-            const provider = String(event.provider ?? "auto");
-            const model = String(event.model ?? "unknown");
-            setAgentStatus(`Building with ${provider} (${model})...`);
-            appendLog(`Agent active: ${provider} / ${model}`);
+            setAgentStatus("Building with Auto (RouteLLM)...");
+            appendLog("Agent active: Auto (RouteLLM)");
 
             if (typeof event.sandboxId === "string" && event.sandboxId) {
               setSandboxId(event.sandboxId);
@@ -1016,7 +1010,7 @@ export function WorkspaceIDE({
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
-                  ? { ...m, providerUsed: provider, modelUsed: model }
+                  ? { ...m, providerUsed: "routellm", modelUsed: "Auto (RouteLLM)" }
                   : m
               )
             );
@@ -1731,9 +1725,9 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
                 >
                   <div className="mb-1.5 flex items-center justify-between text-[10px] uppercase tracking-wide text-slate-400">
                     <span>{msg.role === "user" ? "You" : "AppForge Agent"}</span>
-                    {msg.modelUsed && (
-                      <span className="rounded bg-panel px-1.5 py-0.5 font-mono text-[10px] text-indigo-300">
-                        {msg.providerUsed} • {msg.modelUsed}
+                    {msg.role === "assistant" && (
+                      <span className="rounded bg-panel px-1.5 py-0.5 font-mono text-[10px] normal-case text-indigo-300">
+                        Auto (RouteLLM)
                       </span>
                     )}
                   </div>
@@ -1920,7 +1914,7 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
                   </div>
                 ))}
                 <span className="text-[10px] text-indigo-300">
-                  Gemini Vision active
+                  Vision active
                 </span>
               </div>
             )}
@@ -1969,21 +1963,10 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
                   <ImagePlus className="h-3 w-3 text-indigo-400" />
                   <span>Image</span>
                 </button>
-                <Cpu className="h-3.5 w-3.5 text-slate-400" />
-                <select
-                  aria-label="Model Selector"
-                  value={modelChoice}
-                  onChange={(e) =>
-                    setModelChoice(e.target.value as ModelChoice)
-                  }
-                  className="rounded-md border border-border bg-surface px-2 py-1 text-[11px] text-slate-200 focus:border-accent focus:outline-none"
-                >
-                  {MODEL_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
+                <span className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-[11px] font-medium text-slate-200">
+                  <Cpu className="h-3 w-3 text-indigo-400" />
+                  Auto (RouteLLM)
+                </span>
               </div>
               <span className="text-[10px] text-slate-500">
                 Vision + Auto-Verify

@@ -176,8 +176,7 @@ export async function POST(request: Request) {
           {
             ok: true,
             text: result.text,
-            provider: candidate.provider,
-            model: candidate.modelId,
+            engine: "Auto (RouteLLM)",
             usage: tokenUsage,
           },
           { headers: CORS_HEADERS }

@@ -168,7 +168,7 @@ export default async function BillingPage({
               <ul className="mt-5 space-y-2.5 text-xs text-slate-300">
                 {[
                   "5,000 starter build credits",
-                  "Gemini & Groq dual-provider routing",
+                  "Auto (RouteLLM) intelligent AI routing",
                   "2 GB RAM live E2B cloud sandboxes",
                   "Supabase cloud snapshots & ZIP export",
                   "7-day trial Vercel hosting (auto-cleaned on expiry)",
@@ -203,7 +203,7 @@ export default async function BillingPage({
                   "Permanent Vercel hosting under your grouped project",
                   "Persistent PostgreSQL (Neon / custom DB) support",
                   "Custom subdomain aliases (<app>.yourdomain.com)",
-                  "Priority Gemini Pro & Groq LPU routing",
+                  "Priority Auto (RouteLLM) high-speed routing",
                 ].map((f) => (
                   <li key={f} className="flex items-center gap-2">
                     <Check className="h-4 w-4 shrink-0 text-emerald-400" />
@@ -239,7 +239,7 @@ export default async function BillingPage({
                 <thead className="border-b border-border text-[11px] uppercase text-slate-500">
                   <tr>
                     <th className="py-2 pr-4">Date</th>
-                    <th className="py-2 pr-4">Provider / Model</th>
+                    <th className="py-2 pr-4">Engine</th>
                     <th className="py-2 pr-4">Tokens (In / Out)</th>
                     <th className="py-2 text-right">Credits</th>
                   </tr>
@@ -251,7 +251,9 @@ export default async function BillingPage({
                         {new Date(row.created_at).toLocaleString()}
                       </td>
                       <td className="py-2.5 pr-4 font-mono text-[11px]">
-                        {row.provider} • {row.model}
+                        {row.provider === "billing"
+                          ? "Pro Plan Credit Grant"
+                          : "Auto (RouteLLM)"}
                       </td>
                       <td className="py-2.5 pr-4 font-mono text-[11px] text-slate-400">
                         {row.input_tokens.toLocaleString()} /{" "}

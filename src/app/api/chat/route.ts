@@ -51,6 +51,7 @@ const chatSchema = z.object({
       "saas-app",
       "dashboard",
       "landing-page",
+      "game-2d-3d",
     ])
     .default("web-app"),
   modelChoice: z
@@ -368,20 +369,20 @@ export async function POST(request: Request) {
             controller.enqueue(
               ndjsonLine({
                 type: "meta",
-                provider: resolved.provider,
-                model: resolved.modelId,
+                provider: "routellm",
+                model: "Auto (RouteLLM)",
               })
             );
             const planRes = await generateWithFailover({
               primary: resolved,
               system: PLAN_ONLY_SYSTEM_PROMPT,
               messages,
-              onSwitch: (candidate) => {
+              onSwitch: () => {
                 controller.enqueue(
                   ndjsonLine({
                     type: "meta",
-                    provider: candidate.provider,
-                    model: candidate.modelId,
+                    provider: "routellm",
+                    model: "Auto (RouteLLM)",
                   })
                 );
               },
@@ -430,8 +431,8 @@ export async function POST(request: Request) {
           controller.enqueue(
             ndjsonLine({
               type: "meta",
-              provider: activeResolved.provider,
-              model: activeResolved.modelId,
+              provider: "routellm",
+              model: "Auto (RouteLLM)",
               sandboxId: activeSandboxSession.sandboxId,
               previewUrl: activeSandboxSession.previewUrl,
             })
@@ -455,6 +456,7 @@ export async function POST(request: Request) {
 
           let filesChanged = false;
           let prismaChanged = false;
+          let usesThreeJs = false;
           let finalSummary = "";
           const writtenFilePaths = new Set<string>();
 
@@ -508,6 +510,13 @@ export async function POST(request: Request) {
               ) {
                 prismaChanged = true;
               }
+              if (
+                /from\s+["']three(\/|["'])|require\(["']three["']\)/.test(
+                  file.content
+                )
+              ) {
+                usesThreeJs = true;
+              }
               emitStep({
                 id: writeId,
                 toolName: "write_file",
@@ -532,7 +541,7 @@ export async function POST(request: Request) {
               toolName: "generate_code",
               label:
                 pass === 1
-                  ? `Generating full-stack code with ${activeResolved.provider} (${activeResolved.modelId})`
+                  ? "Generating code with Auto (RouteLLM)..."
                   : `Continuing build (pass ${pass}) — finishing UI & remaining files...`,
               status: "running",
             });
@@ -542,20 +551,19 @@ export async function POST(request: Request) {
               system: `${builderPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${workspaceContext}`,
               messages: passMessages,
               images: pass === 1 ? images : undefined,
-              onSwitch: (candidate, reason) => {
+              onSwitch: (candidate) => {
                 activeResolved = candidate;
                 emitStep({
                   id: genStepId,
                   toolName: "generate_code",
-                  label: `Switching to ${candidate.provider} (${candidate.modelId})`,
+                  label: "Optimizing route via Auto (RouteLLM)...",
                   status: "running",
-                  detail: truncate(reason, 160),
                 });
                 controller.enqueue(
                   ndjsonLine({
                     type: "meta",
-                    provider: candidate.provider,
-                    model: candidate.modelId,
+                    provider: "routellm",
+                    model: "Auto (RouteLLM)",
                     sandboxId: activeSandboxSession.sandboxId,
                     previewUrl: activeSandboxSession.previewUrl,
                   })
@@ -572,7 +580,7 @@ export async function POST(request: Request) {
               toolName: "generate_code",
               label:
                 pass === 1
-                  ? `Generated code with ${activeResolved.provider} (${activeResolved.modelId})`
+                  ? "Generated code with Auto (RouteLLM)"
                   : `Completed continuation pass ${pass}`,
               status: "done",
             });
@@ -612,6 +620,42 @@ Do NOT rewrite files that are already complete. Output ONLY the remaining/missin
 
           // 4. Deterministic Verify & Self-Heal Loop (up to 2 automatic fix cycles)
           if (filesChanged) {
+            // Auto-install Three.js 3D engine if any generated game imports "three"
+            if (usesThreeJs) {
+              const checkThree = await safeRunCommand(
+                sandbox,
+                `[ -d node_modules/three ] && [ -d node_modules/@types/three ] && echo "OK" || echo "MISSING"`,
+                { timeoutMs: 10_000 }
+              );
+              if (checkThree.stdout.trim() !== "OK") {
+                const installId = `install-three-${Date.now()}`;
+                emitStep({
+                  id: installId,
+                  toolName: "run_command",
+                  label: "Installing 3D game engine (three)...",
+                  status: "running",
+                });
+                const inst = await safeRunCommand(
+                  sandbox,
+                  "npm install three@0.170.0 @types/three@0.170.0 --no-audit --no-fund",
+                  { timeoutMs: 120_000 }
+                );
+                emitStep({
+                  id: installId,
+                  toolName: "run_command",
+                  label:
+                    inst.exitCode === 0
+                      ? "Installed 3D game engine (three)"
+                      : "3D engine install returned warnings",
+                  status: inst.exitCode === 0 ? "done" : "error",
+                  detail:
+                    inst.exitCode === 0
+                      ? undefined
+                      : truncate(inst.stderr || inst.stdout, 180),
+                });
+              }
+            }
+
             for (let attempt = 1; attempt <= 3; attempt++) {
               await sandbox.setTimeout(SANDBOX_TIMEOUT_MS).catch(() => {});
 
@@ -667,7 +711,7 @@ Do NOT rewrite files that are already complete. Output ONLY the remaining/missin
               emitStep({
                 id: fixId,
                 toolName: "auto_fix",
-                label: `Auto-fixing errors with ${activeResolved.provider}...`,
+                label: "Auto-fixing errors with Auto (RouteLLM)...",
                 status: "running",
               });
 

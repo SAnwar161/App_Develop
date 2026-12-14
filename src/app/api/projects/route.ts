@@ -13,6 +13,7 @@ const createProjectSchema = z.object({
       "saas-app",
       "dashboard",
       "landing-page",
+      "game-2d-3d",
     ])
     .default("web-app"),
 });

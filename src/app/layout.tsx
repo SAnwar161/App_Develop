@@ -4,7 +4,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "AppForge — Prompt-to-App Studio",
   description:
-    "Build, preview, and deploy full-stack Next.js + Database web apps from natural language with Gemini, Grok, E2B & Vercel.",
+    "Build, preview, and deploy full-stack web apps, mobile apps, AI agents, and 2D/3D games from natural language with Auto (RouteLLM), E2B & Vercel.",
 };
 
 export default function RootLayout({

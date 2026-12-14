@@ -7,6 +7,7 @@ import {
   BarChart3,
   Bot,
   Cpu,
+  Gamepad2,
   Globe,
   ImagePlus,
   Layers,
@@ -16,14 +17,12 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { MODEL_OPTIONS } from "@/lib/ai/models";
 import {
   APP_TYPE_PRESETS,
   getAppTypePreset,
   type AppBuildType,
 } from "@/lib/app-types";
 import { compressImageFile } from "@/lib/image-utils";
-import type { ModelChoice } from "@/lib/types";
 
 const TYPE_ICONS: Record<AppBuildType, typeof Globe> = {
   "web-app": Globe,
@@ -32,6 +31,7 @@ const TYPE_ICONS: Record<AppBuildType, typeof Globe> = {
   "saas-app": Layers,
   dashboard: BarChart3,
   "landing-page": LayoutTemplate,
+  "game-2d-3d": Gamepad2,
 };
 
 interface PromptLauncherProps {
@@ -52,7 +52,7 @@ export function PromptLauncher({
   const [internalPrompt, setInternalPrompt] = useState("");
   const [internalAppType, setInternalAppType] =
     useState<AppBuildType>("web-app");
-  const [modelChoice, setModelChoice] = useState<ModelChoice>("auto");
+  const modelChoice = "auto" as const;
   const [attachedImages, setAttachedImages] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -226,7 +226,7 @@ export function PromptLauncher({
               </div>
             ))}
             <span className="text-[11px] text-indigo-300">
-              Vision enabled (Gemini)
+              Vision enabled
             </span>
           </div>
         )}
@@ -258,21 +258,12 @@ export function PromptLauncher({
               <span>Screenshot</span>
             </button>
 
-            <Cpu className="h-4 w-4 text-slate-400" />
-            <select
-              aria-label="Select AI Model"
-              value={modelChoice}
-              onChange={(e) => setModelChoice(e.target.value as ModelChoice)}
-              className="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-slate-200 focus:border-accent focus:outline-none"
+            <span
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-slate-200"
+              title="Automatically routes every build step with RouteLLM"
             >
-              {MODEL_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-            <span className="hidden text-xs text-slate-500 sm:inline">
-              Gemini + Groq/Grok Router
+              <Cpu className="h-3.5 w-3.5 text-indigo-400" />
+              Auto (RouteLLM)
             </span>
           </div>
 

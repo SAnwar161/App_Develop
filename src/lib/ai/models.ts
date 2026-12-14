@@ -10,35 +10,7 @@ export const MODEL_OPTIONS: ModelOption[] = [
     label: "Auto (RouteLLM)",
     provider: "auto",
     tier: "auto",
-    description: "Automatically routes across Gemini & Groq/Grok by task complexity",
-  },
-  {
-    id: "gemini-pro",
-    label: "Gemini Pro",
-    provider: "gemini",
-    tier: "pro",
-    description: "Best for full-stack architecture & Prisma schemas",
-  },
-  {
-    id: "gemini-flash",
-    label: "Gemini Flash",
-    provider: "gemini",
-    tier: "fast",
-    description: "Fast & high-quota for quick edits & fallbacks",
-  },
-  {
-    id: "grok-pro",
-    label: "Groq / Grok Pro",
-    provider: "grok",
-    tier: "pro",
-    description: "Ultra-fast LPU coding & debugging (gpt-oss-120b / Grok 4)",
-  },
-  {
-    id: "grok-fast",
-    label: "Groq / Grok Fast",
-    provider: "grok",
-    tier: "fast",
-    description: "Sub-second responses for interviews & lightweight edits",
+    description: "Automatically selects the best AI engine for every build step",
   },
 ];
 

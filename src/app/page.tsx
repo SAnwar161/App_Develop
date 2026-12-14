@@ -10,11 +10,7 @@ export default function HomePage() {
   const hasVercel = Boolean(process.env.VERCEL_API_TOKEN);
 
   const stackBadges = [
-    { label: "Gemini", active: ai.hasGemini },
-    {
-      label: ai.secondaryKind === "groq" ? "Groq" : "Grok",
-      active: ai.hasGrok,
-    },
+    { label: "Auto (RouteLLM)", active: ai.hasGemini || ai.hasGrok },
     { label: "Supabase", active: hasSupabase },
     { label: "E2B Sandbox", active: hasE2B },
     { label: "Vercel Deploy", active: hasVercel },

@@ -6,6 +6,7 @@ import {
   BarChart3,
   Bot,
   Database,
+  Gamepad2,
   Globe,
   Layers,
   LayoutGrid,
@@ -41,6 +42,7 @@ const TYPE_ICONS: Record<AppBuildType, typeof Globe> = {
   "saas-app": Layers,
   dashboard: BarChart3,
   "landing-page": LayoutTemplate,
+  "game-2d-3d": Gamepad2,
 };
 
 export function HomeStudio({ stackBadges }: HomeStudioProps) {
@@ -71,12 +73,12 @@ export function HomeStudio({ stackBadges }: HomeStudioProps) {
           type="button"
           onClick={() => setTemplatesOpen(true)}
           className="fixed left-0 top-24 z-30 flex items-center gap-2 rounded-r-xl border border-l-0 border-indigo-500/40 bg-panel/95 px-3 py-2.5 text-xs font-semibold text-indigo-200 shadow-lg shadow-black/40 backdrop-blur transition hover:bg-surface hover:text-white"
-          title="Browse 30 ready-to-build app templates"
+          title="Browse 35 ready-to-build app & game templates"
         >
           <LayoutGrid className="h-4 w-4 text-indigo-400" />
           <span>Templates</span>
           <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-[10px] text-indigo-300">
-            30
+            35
           </span>
         </button>
       )}
@@ -202,9 +204,9 @@ export function HomeStudio({ stackBadges }: HomeStudioProps) {
         </h1>
 
         <p className="mt-4 max-w-2xl text-center text-sm text-slate-400 sm:text-base">
-          Clarify requirements interactively, route tasks across{" "}
-          <strong className="text-slate-200">Gemini &amp; Groq/Grok</strong>,
-          run live Next.js + Prisma apps in{" "}
+          Clarify requirements interactively, build with{" "}
+          <strong className="text-slate-200">Auto (RouteLLM)</strong>, run live
+          full-stack apps &amp; 2D/3D games in{" "}
           <strong className="text-slate-200">E2B Sandboxes</strong>, and deploy
           to <strong className="text-slate-200">Vercel</strong> in one click.
         </p>
@@ -251,8 +253,8 @@ export function HomeStudio({ stackBadges }: HomeStudioProps) {
             },
             {
               icon: Terminal,
-              title: "2. Gemini + Groq Loop",
-              desc: "RouteLLM-lite picks fast or flagship models automatically per task.",
+              title: "2. Auto (RouteLLM)",
+              desc: "Intelligently routes every planning, coding, and debugging step automatically.",
             },
             {
               icon: Database,

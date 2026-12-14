@@ -4,7 +4,8 @@ export type AppBuildType =
   | "ai-agent"
   | "saas-app"
   | "dashboard"
-  | "landing-page";
+  | "landing-page"
+  | "game-2d-3d";
 
 export interface TemplateItem {
   id: string;
@@ -398,6 +399,70 @@ export const APP_TYPE_PRESETS: AppTypePreset[] = [
       "Focus on target audience & value proposition, key sections (pricing/FAQ/testimonials), and lead-capture CTA.",
     builderGuidance: `Build a high-converting, visually stunning LANDING PAGE:
 - Include sticky nav, bold hero with primary CTA, social proof strip, feature showcase grid, interactive monthly/annual pricing cards, FAQ accordion, and a real Prisma SQLite-backed Waitlist / Lead Capture form.`,
+  },
+  {
+    id: "game-2d-3d",
+    label: "2D / 3D Game",
+    shortLabel: "Game",
+    tagline: "Playable Canvas 2D & Three.js 3D games",
+    placeholder:
+      "Describe the 2D or 3D game you want to build (e.g., 3D neon runner, 2D space shooter, voxel explorer, roguelike)...",
+    defaultViewport: "desktop",
+    examples: [
+      "Build a 3D neon cyber runner game with Three.js, lane switching, jump physics, and a high-score leaderboard",
+      "Create a 2D retro space asteroid shooter with 60fps HTML5 Canvas, power-ups, synth sound effects, and waves",
+      "Build a 3D voxel arena coin collector game with WASD movement, dynamic lighting, timer, and leaderboard",
+      "Create a 2D pixel dungeon roguelike game with procedural rooms, enemies, loot chests, and run history",
+    ],
+    templates: [
+      {
+        id: "game-cyber-runner-3d",
+        title: "Neon Cyber Runner 3D",
+        summary: "Three.js 3D endless runner with 3 lanes, jump/dodge, speed ramp & leaderboard.",
+        tags: ["3D", "Three.js"],
+        prompt:
+          "Build a playable 3D Neon Cyber Runner game using Three.js (WebGL) with a glowing synthwave grid track, 3-lane left/right movement + jump physics (Arrow/WASD/Space + mobile touch buttons), oncoming obstacles and energy orbs, progressive speed scaling, procedural Web Audio SFX, Pause/Restart HUD, and a Prisma SQLite High-Score Leaderboard.",
+      },
+      {
+        id: "game-space-shooter-2d",
+        title: "Space Asteroid Shooter 2D",
+        summary: "60fps Canvas 2D arcade shooter with waves, shields, particles & high scores.",
+        tags: ["2D", "Canvas"],
+        prompt:
+          "Build a 60fps 2D Space Asteroid & Alien Shooter game using HTML5 Canvas with smooth ship thrust/aim controls (WASD/Arrows + Space to fire + touch controls), enemy waves, asteroid splitting, rapid-fire & shield power-ups, glowing particle explosions, procedural Web Audio laser/explosion SFX, HUD (score, wave, lives), and a Prisma SQLite leaderboard.",
+      },
+      {
+        id: "game-voxel-arena-3d",
+        title: "Voxel Arena Collector 3D",
+        summary: "3D Three.js open arena with WASD movement, floating crystals, hazards & timer.",
+        tags: ["3D", "Arcade"],
+        prompt:
+          "Build a playable 3D Voxel Arena Collector game using Three.js with colorful low-poly procedural terrain, directional lighting & shadows, smooth WASD/Arrow player cube movement + jump, rotating golden crystals to collect before the 60-second timer ends, patrolling red hazard drones, combo multiplier HUD, and a Prisma SQLite Top Scores board.",
+      },
+      {
+        id: "game-pixel-roguelike-2d",
+        title: "Pixel Dungeon Roguelike 2D",
+        summary: "2D Canvas top-down dungeon crawler with enemies, swords, loot & run log.",
+        tags: ["2D", "RPG"],
+        prompt:
+          "Build a playable 2D Top-Down Pixel Dungeon Roguelike using HTML5 Canvas with procedurally generated dungeon rooms, WASD/Arrow movement, Space/Click sword slash attack, enemy AI chasing & knockback, health potions & gold chests, floor progression, retro Web Audio SFX, and a Prisma SQLite Dungeon Run Hall of Fame.",
+      },
+      {
+        id: "game-brick-breaker-2d",
+        title: "Neon Brick Breaker 2D",
+        summary: "2D physics paddle & multi-ball arcade breaker with combos, levels & scores.",
+        tags: ["2D", "Physics"],
+        prompt:
+          "Build a sleek 2D Neon Brick Breaker arcade game using HTML5 Canvas with smooth mouse/keyboard/touch paddle control, multi-hit metallic & exploding bricks, falling multi-ball & wide-paddle power-ups, combo score multiplier, particle sparks, procedural Web Audio bounce/break SFX, multiple levels, and a Prisma SQLite leaderboard.",
+      },
+    ],
+    interviewGuidance:
+      "Focus on 2D (HTML5 Canvas) vs 3D (Three.js) style, core gameplay loop & controls, and scoring/progression mechanics.",
+    builderGuidance: `Build a genuinely PLAYABLE, responsive 2D or 3D browser game inside Next.js App Router:
+- **For 2D games:** Use HTML5 \`<canvas>\` 2D context inside a \`"use client"\` component with a clean \`requestAnimationFrame\` delta-time game loop, crisp retina scaling, collision detection, particle effects, and smooth 60fps rendering.
+- **For 3D games:** Use \`import * as THREE from "three";\` (auto-installed in the sandbox) with \`THREE.WebGLRenderer\`, \`PerspectiveCamera\`, \`AmbientLight\` + \`DirectionalLight\`, procedural geometries/materials (NEVER reference external \`.glb\`, \`.png\`, or \`.mp3\` URLs that could 404), responsive resize listener, and proper cleanup (\`cancelAnimationFrame\` + \`renderer.dispose()\`) on unmount.
+- **Controls & Feel:** Support keyboard (Arrow keys / WASD / Space) AND on-screen clickable/touch buttons so the game works on desktop & mobile. Add optional procedural Web Audio API sound effects (with a Mute toggle) that unlock on first user click.
+- **Game Loop & Persistence:** Include Start / Playing / Paused / Game Over overlays, live HUD (Score, Best, Lives/Timer/Level), and a real Prisma SQLite \`HighScore\` model + \`/api/scores\` route (auto-seeded with 5 sample scores) so players can submit their name and compete on the leaderboard!`,
   },
 ];
 
