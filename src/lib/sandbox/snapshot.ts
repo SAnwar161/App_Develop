@@ -106,3 +106,41 @@ export async function deleteProjectSnapshot(
     // Best-effort cleanup
   }
 }
+
+export async function copyProjectSnapshot(
+  sourceSnapshotKey: string | null | undefined,
+  destUserId: string,
+  destProjectId: string
+): Promise<string | null> {
+  if (!sourceSnapshotKey) return null;
+  const admin = createAdminSupabaseClient();
+  if (!admin) return null;
+
+  const destKey = `${destUserId}/${destProjectId}/latest.tar.gz`;
+  try {
+    const { error: copyErr } = await admin.storage
+      .from(SNAPSHOT_BUCKET)
+      .copy(sourceSnapshotKey, destKey);
+    if (!copyErr) {
+      return destKey;
+    }
+
+    // Fallback: download & re-upload if storage copy isn't enabled
+    const { data, error: dlErr } = await admin.storage
+      .from(SNAPSHOT_BUCKET)
+      .download(sourceSnapshotKey);
+    if (dlErr || !data) return null;
+
+    const buf = Buffer.from(await data.arrayBuffer());
+    const { error: upErr } = await admin.storage
+      .from(SNAPSHOT_BUCKET)
+      .upload(destKey, buf, {
+        contentType: "application/gzip",
+        upsert: true,
+      });
+    if (upErr) return null;
+    return destKey;
+  } catch {
+    return null;
+  }
+}

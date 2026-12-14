@@ -105,24 +105,38 @@ export async function DELETE(request: Request, context: RouteContext) {
 }
 
 /**
- * Updates project showcase visibility (Publish / Unpublish to Public App Gallery).
+ * Updates project metadata: rename (`name`) and/or gallery visibility (`isPublic`).
  */
 export async function PATCH(request: Request, context: RouteContext) {
   try {
     const { id } = await context.params;
     if (!UUID_REGEX.test(id)) {
       return NextResponse.json(
-        { error: "Sign in to publish projects to the community gallery." },
+        { error: "Sign in to update cloud projects." },
         { status: 400 }
       );
     }
 
     const body = (await request.json().catch(() => ({}))) as {
       isPublic?: boolean;
+      name?: string;
     };
-    if (typeof body.isPublic !== "boolean") {
+
+    const hasIsPublic = typeof body.isPublic === "boolean";
+    const trimmedName =
+      typeof body.name === "string" ? body.name.trim().slice(0, 120) : "";
+    const hasName = typeof body.name === "string";
+
+    if (!hasIsPublic && !hasName) {
       return NextResponse.json(
-        { error: "Provide boolean `isPublic`." },
+        { error: "Provide `name` or boolean `isPublic`." },
+        { status: 400 }
+      );
+    }
+
+    if (hasName && trimmedName.length < 1) {
+      return NextResponse.json(
+        { error: "Project name cannot be empty." },
         { status: 400 }
       );
     }
@@ -144,7 +158,7 @@ export async function PATCH(request: Request, context: RouteContext) {
 
     const { data: existing, error: fetchErr } = await supabase
       .from("projects")
-      .select("spec_json")
+      .select("name, spec_json")
       .eq("id", id)
       .eq("user_id", user.id)
       .single();
@@ -153,21 +167,29 @@ export async function PATCH(request: Request, context: RouteContext) {
       return NextResponse.json({ error: "Project not found." }, { status: 404 });
     }
 
-    const nextSpec =
-      existing.spec_json && typeof existing.spec_json === "object"
-        ? { ...(existing.spec_json as Record<string, unknown>) }
-        : {};
-    nextSpec.isPublic = body.isPublic;
-    if (body.isPublic) {
-      nextSpec.publishedAt = new Date().toISOString();
+    const updatePayload: Record<string, unknown> = {
+      updated_at: new Date().toISOString(),
+    };
+
+    if (hasName) {
+      updatePayload.name = trimmedName;
+    }
+
+    if (hasIsPublic) {
+      const nextSpec =
+        existing.spec_json && typeof existing.spec_json === "object"
+          ? { ...(existing.spec_json as Record<string, unknown>) }
+          : {};
+      nextSpec.isPublic = body.isPublic;
+      if (body.isPublic) {
+        nextSpec.publishedAt = new Date().toISOString();
+      }
+      updatePayload.spec_json = nextSpec;
     }
 
     const { error: updateErr } = await supabase
       .from("projects")
-      .update({
-        spec_json: nextSpec,
-        updated_at: new Date().toISOString(),
-      })
+      .update(updatePayload)
       .eq("id", id)
       .eq("user_id", user.id);
 
@@ -175,7 +197,12 @@ export async function PATCH(request: Request, context: RouteContext) {
       return NextResponse.json({ error: updateErr.message }, { status: 500 });
     }
 
-    return NextResponse.json({ ok: true, id, isPublic: body.isPublic });
+    return NextResponse.json({
+      ok: true,
+      id,
+      name: hasName ? trimmedName : existing.name,
+      isPublic: hasIsPublic ? body.isPublic : undefined,
+    });
   } catch (error) {
     console.error("Project PATCH error:", error);
     return NextResponse.json(

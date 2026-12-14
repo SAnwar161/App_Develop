@@ -12,6 +12,7 @@ import {
   listAppFiles,
   readAppFile,
   readDevLogs,
+  resetSandboxDatabase,
   rollbackToCommit,
   safeRunCommand,
   startOrRestartDevServer,
@@ -82,6 +83,10 @@ const sandboxActionSchema = z.discriminatedUnion("action", [
     sandboxId: z.string().min(1),
     table: z.string().min(1),
     id: z.string().min(1),
+  }),
+  z.object({
+    action: z.literal("db-reset"),
+    sandboxId: z.string().min(1),
   }),
   z.object({
     action: z.literal("restart"),
@@ -369,6 +374,22 @@ export async function POST(request: Request) {
       }
       const db = await inspectSandboxDatabase(session.sandbox);
       return NextResponse.json({ ok: true, ...db });
+    }
+
+    if (input.action === "db-reset") {
+      const result = await resetSandboxDatabase(session.sandbox);
+      if (!result.ok) {
+        return NextResponse.json(
+          { error: result.error || "Could not reset database." },
+          { status: 400 }
+        );
+      }
+      const db = await inspectSandboxDatabase(session.sandbox);
+      return NextResponse.json({
+        ok: true,
+        clearedTables: result.clearedTables,
+        ...db,
+      });
     }
 
     if (input.action === "restart") {

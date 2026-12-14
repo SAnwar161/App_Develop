@@ -3,7 +3,16 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ExternalLink, Globe, Loader2, Trash2 } from "lucide-react";
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  Globe,
+  Loader2,
+  Pencil,
+  Trash2,
+  X,
+} from "lucide-react";
 import type { ProjectRecord } from "@/lib/types";
 
 interface ProjectCardProps {
@@ -12,6 +21,11 @@ interface ProjectCardProps {
 
 export function ProjectCard({ project }: ProjectCardProps) {
   const router = useRouter();
+  const [name, setName] = useState(project.name);
+  const [renaming, setRenaming] = useState(false);
+  const [draftName, setDraftName] = useState(project.name);
+  const [savingName, setSavingName] = useState(false);
+  const [duplicating, setDuplicating] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleted, setDeleted] = useState(false);
@@ -26,6 +40,62 @@ export function ProjectCard({ project }: ProjectCardProps) {
   const [error, setError] = useState<string | null>(null);
 
   if (deleted) return null;
+
+  async function handleSaveRename() {
+    const trimmed = draftName.trim();
+    if (!trimmed) {
+      setError("App name cannot be empty.");
+      return;
+    }
+    if (trimmed === name) {
+      setRenaming(false);
+      return;
+    }
+    setSavingName(true);
+    setError(null);
+    try {
+      const res = await fetch(
+        `/api/projects/${encodeURIComponent(project.id)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: trimmed }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "Could not rename app");
+      }
+      setName(trimmed);
+      setRenaming(false);
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not rename app");
+    } finally {
+      setSavingName(false);
+    }
+  }
+
+  async function handleDuplicate() {
+    if (duplicating) return;
+    setDuplicating(true);
+    setError(null);
+    try {
+      const res = await fetch(
+        `/api/projects/${encodeURIComponent(project.id)}/duplicate`,
+        { method: "POST" }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "Could not duplicate app");
+      }
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not duplicate app");
+    } finally {
+      setDuplicating(false);
+    }
+  }
 
   async function handleTogglePublic() {
     if (togglingPublic) return;
@@ -87,27 +157,78 @@ export function ProjectCard({ project }: ProjectCardProps) {
 
   return (
     <div className="group flex flex-col justify-between rounded-xl border border-border bg-panel p-5 transition hover:border-indigo-500/60 hover:bg-surface">
-      <Link href={`/project/${project.id}`} className="block">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="truncate text-sm font-semibold text-white group-hover:text-indigo-300">
-            {project.name}
-          </h3>
-          <span
-            className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide ${
-              project.status === "deployed"
-                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                : project.status === "error"
-                ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
-                : "border-border bg-canvas text-slate-400"
-            }`}
-          >
-            {project.status}
-          </span>
-        </div>
-        <p className="mt-2 line-clamp-2 text-xs text-slate-400">
-          {project.initial_prompt}
-        </p>
-      </Link>
+      <div>
+        {renaming ? (
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={draftName}
+              onChange={(e) => setDraftName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void handleSaveRename();
+                if (e.key === "Escape") {
+                  setDraftName(name);
+                  setRenaming(false);
+                }
+              }}
+              maxLength={120}
+              autoFocus
+              className="min-w-0 flex-1 rounded-lg border border-indigo-500/60 bg-canvas px-2.5 py-1 text-sm font-semibold text-white focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={savingName}
+              onClick={() => void handleSaveRename()}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-accent text-white hover:bg-accent-hover disabled:opacity-50"
+              title="Save name"
+            >
+              {savingName ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Check className="h-3.5 w-3.5" />
+              )}
+            </button>
+            <button
+              type="button"
+              disabled={savingName}
+              onClick={() => {
+                setDraftName(name);
+                setRenaming(false);
+              }}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-border bg-canvas text-slate-400 hover:text-white"
+              title="Cancel"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center justify-between gap-2">
+            <Link
+              href={`/project/${project.id}`}
+              className="min-w-0 flex-1 truncate text-sm font-semibold text-white group-hover:text-indigo-300"
+            >
+              {name}
+            </Link>
+            <span
+              className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide ${
+                project.status === "deployed"
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                  : project.status === "error"
+                  ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                  : "border-border bg-canvas text-slate-400"
+              }`}
+            >
+              {project.status}
+            </span>
+          </div>
+        )}
+
+        <Link href={`/project/${project.id}`} className="mt-2 block">
+          <p className="line-clamp-2 text-xs text-slate-400">
+            {project.initial_prompt}
+          </p>
+        </Link>
+      </div>
 
       {error && <p className="mt-2 text-[11px] text-rose-400">{error}</p>}
 
@@ -140,7 +261,7 @@ export function ProjectCard({ project }: ProjectCardProps) {
             <span>
               Updated {new Date(project.updated_at).toLocaleDateString()}
             </span>
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 disabled={togglingPublic}
@@ -168,7 +289,7 @@ export function ProjectCard({ project }: ProjectCardProps) {
                   href={project.deploy_url}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300"
+                  className="inline-flex items-center gap-0.5 px-1 text-emerald-400 hover:text-emerald-300"
                 >
                   Live
                   <ExternalLink className="h-3 w-3" />
@@ -176,10 +297,34 @@ export function ProjectCard({ project }: ProjectCardProps) {
               )}
               <Link
                 href={`/project/${project.id}`}
-                className="text-indigo-400 hover:text-indigo-300"
+                className="px-1 text-indigo-400 hover:text-indigo-300"
               >
                 Open →
               </Link>
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftName(name);
+                  setRenaming(true);
+                }}
+                className="rounded p-1 text-slate-500 transition hover:bg-surface hover:text-indigo-300"
+                title="Rename app"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={duplicating}
+                onClick={() => void handleDuplicate()}
+                className="rounded p-1 text-slate-500 transition hover:bg-surface hover:text-sky-300 disabled:opacity-50"
+                title="Duplicate app (clones code & snapshot)"
+              >
+                {duplicating ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-300" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+              </button>
               <button
                 type="button"
                 onClick={() => setConfirming(true)}

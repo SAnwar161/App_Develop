@@ -736,6 +736,84 @@ print(json.dumps({"ok": True}))
   }
 }
 
+export async function resetSandboxDatabase(
+  sandbox: Sandbox
+): Promise<{ ok: boolean; clearedTables: number; error?: string }> {
+  const clearPy = `
+import os, json, sqlite3
+candidates = ["${APP_DIR}/prisma/dev.db", "${APP_DIR}/dev.db"]
+db_path = next((p for p in candidates if os.path.exists(p)), "")
+if not db_path:
+    print(json.dumps({"ok": False, "clearedTables": 0, "error": "Database file not found"}))
+    raise SystemExit(0)
+
+conn = sqlite3.connect(db_path)
+cur = conn.cursor()
+cur.execute("PRAGMA foreign_keys = OFF")
+tables = [
+    r[0] for r in cur.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != '_prisma_migrations'"
+    ).fetchall()
+]
+for tname in tables:
+    safe_t = tname.replace('"', '""')
+    cur.execute(f'DELETE FROM "{safe_t}"')
+cur.execute("PRAGMA foreign_keys = ON")
+conn.commit()
+conn.close()
+print(json.dumps({"ok": True, "clearedTables": len(tables)}))
+`.trim();
+
+  const clearRes = await safeRunCommand(
+    sandbox,
+    `python3 - <<'PY'\n${clearPy}\nPY`,
+    { cwd: "/home/user", timeoutMs: 20_000 }
+  );
+
+  if (clearRes.exitCode !== 0 || !clearRes.stdout.trim()) {
+    return {
+      ok: false,
+      clearedTables: 0,
+      error: clearRes.stderr || "Failed to clear SQLite tables.",
+    };
+  }
+
+  let parsed: { ok: boolean; clearedTables: number; error?: string };
+  try {
+    parsed = JSON.parse(clearRes.stdout.trim());
+  } catch {
+    return { ok: false, clearedTables: 0, error: "Unexpected SQLite response." };
+  }
+
+  if (!parsed.ok) {
+    return parsed;
+  }
+
+  // Trigger optional Prisma seed script + auto-seeding GET routes so fresh demo records populate
+  const reseedCmd = `
+cd "${APP_DIR}"
+if [ -f prisma/seed.ts ]; then npx tsx prisma/seed.ts >/dev/null 2>&1 || true; fi
+if [ -f prisma/seed.js ]; then node prisma/seed.js >/dev/null 2>&1 || true; fi
+curl -sS --max-time 8 http://127.0.0.1:3000/ >/dev/null 2>&1 || true
+for rf in $(find src/app/api -maxdepth 3 -name 'route.ts' -o -name 'route.js' 2>/dev/null); do
+  rel="\${rf#src/app}"
+  rel="\${rel%/route.ts}"
+  rel="\${rel%/route.js}"
+  case "$rel" in
+    *"["*) continue ;;
+  esac
+  curl -sS --max-time 6 "http://127.0.0.1:3000\${rel}" >/dev/null 2>&1 || true
+done
+`.trim();
+
+  await safeRunCommand(sandbox, reseedCmd, {
+    cwd: APP_DIR,
+    timeoutMs: 30_000,
+  });
+
+  return parsed;
+}
+
 export async function killSandbox(
   projectId: string,
   sandboxId?: string | null
