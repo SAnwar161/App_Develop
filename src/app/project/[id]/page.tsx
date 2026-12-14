@@ -19,6 +19,8 @@ const VALID_MODELS: ModelChoice[] = [
   "grok-pro",
 ];
 
+export const dynamic = "force-dynamic";
+
 export default async function ProjectPage({
   params,
   searchParams,
@@ -36,6 +38,7 @@ export default async function ProjectPage({
   let initialDeploymentId: string | null = null;
   let initialVercelProjectName: string | null = null;
   let initialCustomDomain: string | null = null;
+  let initialCreditBalance: number | null = null;
   let appType: AppBuildType = VALID_APP_TYPES.includes(
     query.type as AppBuildType
   )
@@ -68,10 +71,13 @@ export default async function ProjectPage({
       if (authData.user) {
         const { data: profile } = await supabase
           .from("profiles")
-          .select("vercel_project_name")
+          .select("vercel_project_name, credit_balance")
           .eq("id", authData.user.id)
           .single();
         initialVercelProjectName = profile?.vercel_project_name ?? null;
+        if (typeof profile?.credit_balance === "number") {
+          initialCreditBalance = profile.credit_balance;
+        }
       }
 
       if (project) {
@@ -153,6 +159,7 @@ export default async function ProjectPage({
       initialVercelProjectName={initialVercelProjectName}
       initialAppType={appType}
       initialCustomDomain={initialCustomDomain}
+      initialCreditBalance={initialCreditBalance}
       canExportCode={planAccess.canExportCode}
       canUseCustomDomain={planAccess.canUseCustomDomain}
       e2bEnabled={isE2BConfigured()}

@@ -4,6 +4,27 @@ export const PRO_MONTHLY_CREDITS = 30_000;
 export const HOSTING_MONTHLY_CREDITS = 3_000;
 export const FREE_STARTER_CREDITS = 5_000;
 
+export const CREDIT_TOPUP_PACKS = {
+  "starter-5k": {
+    id: "starter-5k" as const,
+    name: "5,000 Build Credits Pack",
+    credits: 5_000,
+    priceCents: 500,
+    priceLabel: "$5",
+    tagline: "One-time top-up • credits never expire",
+  },
+  "builder-15k": {
+    id: "builder-15k" as const,
+    name: "15,000 Build Credits Pack",
+    credits: 15_000,
+    priceCents: 1200,
+    priceLabel: "$12",
+    tagline: "Save 20% • one-time top-up, never expires",
+  },
+} as const;
+
+export type CreditTopUpPackId = keyof typeof CREDIT_TOPUP_PACKS;
+
 export function calculateCreditsFromTokens(
   inputTokens: number,
   outputTokens: number
@@ -223,6 +244,55 @@ export async function upgradeUserToPro(params: {
       input_tokens: 0,
       output_tokens: 0,
       credits_delta: grant,
+    });
+  }
+}
+
+export async function grantOneTimeCredits(params: {
+  userId: string;
+  credits: number;
+  reason?: string;
+  stripeCustomerId?: string | null;
+}): Promise<void> {
+  const admin = createAdminSupabaseClient();
+  if (!admin || params.credits <= 0) return;
+
+  const reason = params.reason || "stripe_credit_topup";
+  if (params.stripeCustomerId) {
+    await admin
+      .from("profiles")
+      .update({
+        stripe_customer_id: params.stripeCustomerId,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", params.userId)
+      .is("stripe_customer_id", null);
+  }
+
+  const { error: rpcErr } = await admin.rpc("grant_user_credits", {
+    p_user_id: params.userId,
+    p_credits: params.credits,
+    p_reason: reason,
+  });
+
+  if (rpcErr) {
+    const current = await getUserCreditBalance(params.userId);
+    await admin
+      .from("profiles")
+      .update({
+        credit_balance: (current?.creditBalance ?? 0) + params.credits,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", params.userId);
+
+    await admin.from("credit_ledger").insert({
+      user_id: params.userId,
+      project_id: null,
+      provider: "billing",
+      model: reason,
+      input_tokens: 0,
+      output_tokens: 0,
+      credits_delta: params.credits,
     });
   }
 }

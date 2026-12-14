@@ -74,6 +74,7 @@ interface WorkspaceIDEProps {
   initialVercelProjectName?: string | null;
   initialAppType?: AppBuildType;
   initialCustomDomain?: string | null;
+  initialCreditBalance?: number | null;
   canExportCode?: boolean;
   canUseCustomDomain?: boolean;
   e2bEnabled: boolean;
@@ -106,6 +107,7 @@ export function WorkspaceIDE({
   initialVercelProjectName = null,
   initialAppType = "web-app",
   initialCustomDomain = null,
+  initialCreditBalance = null,
   canExportCode = false,
   canUseCustomDomain = false,
   e2bEnabled,
@@ -188,7 +190,13 @@ export function WorkspaceIDE({
   );
   const [deployError, setDeployError] = useState<string | null>(null);
   const [prodDatabaseUrl, setProdDatabaseUrl] = useState("");
-  const [outOfCredits, setOutOfCredits] = useState(false);
+  const [outOfCredits, setOutOfCredits] = useState(
+    typeof initialCreditBalance === "number" && initialCreditBalance <= 0
+  );
+  const [creditBalance, setCreditBalance] = useState<number | null>(
+    initialCreditBalance
+  );
+  const [lastCreditsUsed, setLastCreditsUsed] = useState<number | null>(null);
 
   // Right pane tabs & live code editor
   const [activeTab, setActiveTab] = useState<RightTab>("preview");
@@ -1275,10 +1283,16 @@ export function WorkspaceIDE({
                 fetchSandboxFile(activeId, target);
               }
             }
+            if (typeof event.remainingCredits === "number") {
+              setCreditBalance(event.remainingCredits);
+              setOutOfCredits(event.remainingCredits <= 0);
+            }
             if (
               typeof event.creditsUsed === "number" &&
               event.creditsUsed > 0
             ) {
+              setLastCreditsUsed(event.creditsUsed);
+              setTimeout(() => setLastCreditsUsed(null), 6500);
               const rem =
                 typeof event.remainingCredits === "number"
                   ? ` (${event.remainingCredits.toLocaleString()} left)`
@@ -1434,6 +1448,8 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
         canExportCode={canExportCode}
         canUseCustomDomain={canUseCustomDomain}
         customDomain={customDomain}
+        creditBalance={creditBalance}
+        lastCreditsUsed={lastCreditsUsed}
         showDeployMenu={showDeployMenu}
         setShowDeployMenu={setShowDeployMenu}
         deploying={deploying}
@@ -1825,7 +1841,7 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
                 href="/billing"
                 className="shrink-0 rounded-md bg-accent px-2.5 py-1 font-semibold text-white hover:bg-accent-hover"
               >
-                Upgrade to Pro
+                Top Up ($5) or Upgrade
               </Link>
             </div>
           )}

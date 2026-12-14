@@ -1,13 +1,15 @@
 import Link from "next/link";
 import { TopNav } from "@/components/TopNav";
+import { TopUpButton } from "@/components/billing/TopUpButton";
 import { UpgradeButton } from "@/components/billing/UpgradeButton";
 import {
+  CREDIT_TOPUP_PACKS,
   FREE_STARTER_CREDITS,
   HOSTING_MONTHLY_CREDITS,
   PRO_MONTHLY_CREDITS,
 } from "@/lib/billing/credits";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
-import { Check, Coins, CreditCard, Lock, ShieldCheck } from "lucide-react";
+import { Check, Coins, CreditCard, Lock, ShieldCheck, Zap } from "lucide-react";
 
 interface LedgerRow {
   id: string;
@@ -24,7 +26,13 @@ export const dynamic = "force-dynamic";
 export default async function BillingPage({
   searchParams,
 }: {
-  searchParams: Promise<{ upgraded?: string; canceled?: string; plan?: string }>;
+  searchParams: Promise<{
+    upgraded?: string;
+    canceled?: string;
+    plan?: string;
+    topup?: string;
+    credits?: string;
+  }>;
 }) {
   const query = await searchParams;
   const supabase = await createServerSupabaseClient();
@@ -111,6 +119,16 @@ export default async function BillingPage({
             </strong>{" "}
             plan and monthly credits will activate automatically once the Stripe
             webhook finishes processing.
+          </div>
+        )}
+
+        {query.topup === "1" && (
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-xs text-emerald-200">
+            Top-up payment received!{" "}
+            <strong>
+              +{Number(query.credits || 5000).toLocaleString()} build credits
+            </strong>{" "}
+            are being credited to your account automatically.
           </div>
         )}
 
@@ -305,6 +323,57 @@ export default async function BillingPage({
           </div>
         </section>
 
+        {/* One-Time Credit Top-Up Packs */}
+        <section className="rounded-2xl border border-border bg-panel p-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
+                <Zap className="h-4 w-4 text-amber-400" />
+                Need Extra Build Credits? (One-Time Top-Up Packs)
+              </h2>
+              <p className="mt-1 text-xs text-slate-400">
+                Top up anytime without changing your plan — purchased credits
+                stack on top of your balance and never expire.
+              </p>
+            </div>
+            {!stripeConfigured && (
+              <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[10px] text-amber-300">
+                Add STRIPE_SECRET_KEY to enable checkout
+              </span>
+            )}
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            {Object.values(CREDIT_TOPUP_PACKS).map((pack) => (
+              <div
+                key={pack.id}
+                className="flex flex-col justify-between gap-3 rounded-xl border border-border bg-surface/60 p-4 sm:flex-row sm:items-center"
+              >
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-semibold text-white">
+                      +{pack.credits.toLocaleString()} Credits
+                    </span>
+                    <span className="rounded-full bg-indigo-500/20 px-2 py-0.5 text-xs font-bold text-indigo-200">
+                      {pack.priceLabel}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-400">
+                    {pack.tagline}
+                  </p>
+                </div>
+                <div className="sm:w-44">
+                  <TopUpButton
+                    packId={pack.id}
+                    label={`Buy for ${pack.priceLabel}`}
+                    stripeConfigured={stripeConfigured}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
         {/* Credit Usage Ledger */}
         <section className="rounded-2xl border border-border bg-panel p-6">
           <div className="mb-4 flex items-center gap-2">
@@ -340,6 +409,8 @@ export default async function BillingPage({
                         {row.provider === "billing"
                           ? row.model === "stripe_hosting_plan"
                             ? "Hosting Plan Credit Grant"
+                            : row.model.startsWith("stripe_topup")
+                            ? "One-Time Credit Top-Up"
                             : "Pro Plan Credit Grant"
                           : "Auto (RouteLLM)"}
                       </td>

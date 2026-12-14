@@ -20,6 +20,7 @@ import {
   RotateCcw,
   Smartphone,
   Trash2,
+  Zap,
 } from "lucide-react";
 import type { GitCheckpoint } from "@/lib/types";
 
@@ -37,6 +38,8 @@ interface WorkspaceTopBarProps {
   canExportCode: boolean;
   canUseCustomDomain: boolean;
   customDomain: string | null;
+  creditBalance?: number | null;
+  lastCreditsUsed?: number | null;
   showDeployMenu: boolean;
   setShowDeployMenu: (open: boolean | ((prev: boolean) => boolean)) => void;
   deploying: boolean;
@@ -77,6 +80,8 @@ export function WorkspaceTopBar({
   canExportCode,
   canUseCustomDomain,
   customDomain,
+  creditBalance = null,
+  lastCreditsUsed = null,
   showDeployMenu,
   setShowDeployMenu,
   deploying,
@@ -159,6 +164,29 @@ export function WorkspaceTopBar({
       </div>
 
       <div className="flex items-center gap-2">
+        {/* Live Credit Meter Pill */}
+        {typeof creditBalance === "number" && (
+          <Link
+            href="/billing"
+            title="Live build credits remaining — click to view usage or top up ($5/+5,000)"
+            className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition md:inline-flex ${
+              creditBalance <= 0
+                ? "border-rose-500/45 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
+                : creditBalance < 250
+                ? "border-amber-500/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
+                : "border-indigo-500/30 bg-indigo-500/10 text-indigo-200 hover:border-indigo-400/60 hover:bg-indigo-500/20"
+            }`}
+          >
+            <Zap className="h-3.5 w-3.5 text-amber-300" />
+            <span>{creditBalance.toLocaleString()}</span>
+            {typeof lastCreditsUsed === "number" && lastCreditsUsed > 0 && (
+              <span className="rounded bg-black/30 px-1 py-0.5 font-mono text-[10px] text-amber-300">
+                -{lastCreditsUsed}
+              </span>
+            )}
+          </Link>
+        )}
+
         {/* Undo + Version History */}
         <div className="relative flex items-center">
           <button

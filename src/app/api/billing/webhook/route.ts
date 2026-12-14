@@ -1,9 +1,12 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import {
+  CREDIT_TOPUP_PACKS,
+  grantOneTimeCredits,
   HOSTING_MONTHLY_CREDITS,
   PRO_MONTHLY_CREDITS,
   upgradeUserToPro,
+  type CreditTopUpPackId,
 } from "@/lib/billing/credits";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 
@@ -80,19 +83,35 @@ export async function POST(request: Request) {
       metadata.userId || (typeof obj.client_reference_id === "string" ? obj.client_reference_id : null);
 
     if (userId) {
-      const targetPlan: "hosting" | "pro" =
-        metadata.plan === "hosting" ? "hosting" : "pro";
-      await upgradeUserToPro({
-        userId,
-        plan: targetPlan,
-        stripeCustomerId: typeof obj.customer === "string" ? obj.customer : null,
-        stripeSubscriptionId:
-          typeof obj.subscription === "string" ? obj.subscription : null,
-        creditsToGrant:
-          targetPlan === "hosting"
-            ? HOSTING_MONTHLY_CREDITS
-            : PRO_MONTHLY_CREDITS,
-      });
+      if (metadata.kind === "topup") {
+        const packId = metadata.pack as CreditTopUpPackId | undefined;
+        const packCredits =
+          packId && packId in CREDIT_TOPUP_PACKS
+            ? CREDIT_TOPUP_PACKS[packId].credits
+            : Number(metadata.credits) || 5_000;
+        await grantOneTimeCredits({
+          userId,
+          credits: packCredits,
+          reason: `stripe_topup_${packId || "pack"}`,
+          stripeCustomerId:
+            typeof obj.customer === "string" ? obj.customer : null,
+        });
+      } else {
+        const targetPlan: "hosting" | "pro" =
+          metadata.plan === "hosting" ? "hosting" : "pro";
+        await upgradeUserToPro({
+          userId,
+          plan: targetPlan,
+          stripeCustomerId:
+            typeof obj.customer === "string" ? obj.customer : null,
+          stripeSubscriptionId:
+            typeof obj.subscription === "string" ? obj.subscription : null,
+          creditsToGrant:
+            targetPlan === "hosting"
+              ? HOSTING_MONTHLY_CREDITS
+              : PRO_MONTHLY_CREDITS,
+        });
+      }
     }
   } else if (eventType === "customer.subscription.deleted") {
     const customerId = typeof obj.customer === "string" ? obj.customer : null;
