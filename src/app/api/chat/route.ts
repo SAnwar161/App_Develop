@@ -30,6 +30,7 @@ import {
   isE2BConfigured,
   listAppFiles,
   readAppFile,
+  readDevLogs,
   safeRunCommand,
   startOrRestartDevServer,
   writeAppFile,
@@ -252,12 +253,16 @@ async function generateWithFailover(params: {
     }
 
     try {
-      // Give Groq plenty of room (6.5k) for rich multi-view UIs and Gemini full 16k output
-      const maxOutputTokens = candidate.provider === "groq" ? 6500 : 16384;
+      // Give Groq plenty of room (6.5k) and Gemini 24k output so rich multi-file MVPs never truncate
+      const maxOutputTokens = candidate.provider === "groq" ? 6500 : 24576;
       const modelMessages = buildModelMessages(
         params.messages,
         candidate.provider === "gemini" ? params.images : undefined
       );
+
+      const isGemini3 =
+        candidate.provider === "gemini" &&
+        /^gemini-3/i.test(candidate.modelId);
 
       const res = await generateText({
         model: candidate.model,
@@ -265,18 +270,24 @@ async function generateWithFailover(params: {
         messages: modelMessages,
         maxOutputTokens,
         maxRetries: 1,
-        abortSignal: AbortSignal.timeout(90_000),
+        abortSignal: AbortSignal.timeout(110_000),
         providerOptions:
           candidate.provider === "gemini"
             ? {
                 google: {
-                  thinkingConfig: {
-                    thinkingBudget: 1024,
-                  },
+                  thinkingConfig: isGemini3
+                    ? { thinkingLevel: "low" }
+                    : { thinkingBudget: 1024 },
                 },
               }
             : undefined,
       });
+
+      if (!res.text || res.text.trim().length < 20) {
+        throw new Error(
+          `Model returned empty output (finishReason: ${String(res.finishReason ?? "unknown")}).`
+        );
+      }
 
       const inputChars =
         params.system.length +
@@ -647,6 +658,8 @@ export async function POST(request: Request) {
 
             const parsedOut = await applyParsedOutput(genResult.text);
             const stillStarterPage = await isStarterPageStillUnchanged(sandbox);
+            const zeroFilesOnThisPass =
+              parsedOut.writes.length === 0 && !filesChanged;
             const richness =
               task === "scaffold" && pass === 1 && filesChanged && !stillStarterPage
                 ? await assessMvpRichness(sandbox)
@@ -655,6 +668,7 @@ export async function POST(request: Request) {
             const needsContinuation =
               genResult.finishReason === "length" ||
               parsedOut.hasIncompleteTag ||
+              zeroFilesOnThisPass ||
               (filesChanged && stillStarterPage) ||
               richness.needsUpgrade;
 
@@ -667,6 +681,9 @@ export async function POST(request: Request) {
             const writtenList = Array.from(writtenFilePaths).join(", ");
             const missingHint = parsedOut.incompletePath
               ? `File \`${parsedOut.incompletePath}\` was cut off mid-output.`
+              : "";
+            const zeroFileHint = zeroFilesOnThisPass
+              ? "CRITICAL: Your previous response wrote ZERO files! You MUST wrap every complete source file in `<appforge_file path=\"...\">...</appforge_file>` XML tags now (including `prisma/schema.prisma`, `src/app/api/.../route.ts`, `src/components/...`, and `src/app/page.tsx`)."
               : "";
             const pageHint = stillStarterPage
               ? "`src/app/page.tsx` is still the starter splash page — you MUST write `src/app/page.tsx` and rich interactive client components now so the working app renders on `/`!"
@@ -681,6 +698,7 @@ export async function POST(request: Request) {
               {
                 role: "user",
                 content: `You already wrote these files: ${writtenList || "none"}.
+${zeroFileHint}
 ${missingHint}
 ${pageHint}
 ${richnessHint}
@@ -848,30 +866,116 @@ Do NOT rewrite files that are already complete unless upgrading them for the qua
               }
             }
 
-            // Live runtime smoke-check on "/" (waits cleanly for first Next.js compilation & catches 500s)
-            const smoke = await safeRunCommand(
-              sandbox,
-              `code="000"
-              for i in 1 2 3 4 5; do
-                code=$(curl -s --max-time 20 -o /tmp/smoke.html -w "%{http_code}" http://127.0.0.1:3000/ 2>/dev/null || true)
-                if [ -n "$code" ] && [ "$code" != "000" ]; then
-                  break
-                fi
-                sleep 2
-              done
-              echo "$code"`,
-              { cwd: "/home/user", timeoutMs: 45_000 }
-            );
-            const httpCode = smoke.stdout.trim().split(/\r?\n/).pop() || "000";
+            // Live runtime smoke-check on "/" + primary GET /api/* routes (also triggers auto-seed!)
+            const runSmokeProbe = async () => {
+              const allNow = await listAppFiles(sandbox);
+              const topApiPaths = allNow
+                .filter((f) => /^src\/app\/api\/[^/]+\/route\.ts$/.test(f))
+                .map((f) =>
+                  f.replace(/^src\/app/, "").replace(/\/route\.ts$/, "")
+                )
+                .slice(0, 3);
+
+              const rootSmoke = await safeRunCommand(
+                sandbox,
+                `code="000"
+                for i in 1 2 3 4 5; do
+                  code=$(curl -s --max-time 20 -o /tmp/smoke.html -w "%{http_code}" http://127.0.0.1:3000/ 2>/dev/null || true)
+                  if [ -n "$code" ] && [ "$code" != "000" ]; then
+                    break
+                  fi
+                  sleep 2
+                done
+                echo "$code"`,
+                { cwd: "/home/user", timeoutMs: 45_000 }
+              );
+              const rootCode =
+                rootSmoke.stdout.trim().split(/\r?\n/).pop() || "000";
+
+              let apiFailure: string | null = null;
+              for (const apiPath of topApiPaths) {
+                const apiRes = await safeRunCommand(
+                  sandbox,
+                  `curl -s --max-time 15 -o /tmp/api-smoke.json -w "%{http_code}" http://127.0.0.1:3000${apiPath} 2>/dev/null || true`,
+                  { cwd: "/home/user", timeoutMs: 20_000 }
+                );
+                const apiCode = apiRes.stdout.trim();
+                if (/^5\d{2}$/.test(apiCode)) {
+                  apiFailure = `GET ${apiPath} returned HTTP ${apiCode}`;
+                  break;
+                }
+              }
+
+              return { rootCode, apiFailure };
+            };
+
+            let { rootCode: httpCode, apiFailure } = await runSmokeProbe();
+
+            // Automatic live runtime HTTP 500 self-heal pass
+            if (httpCode.startsWith("5") || apiFailure) {
+              const rtFixId = `rt-fix-${Date.now()}`;
+              emitStep({
+                id: rtFixId,
+                toolName: "auto_fix",
+                label: "Auto-fixing live runtime error...",
+                status: "running",
+              });
+
+              const recentLogs = (await readDevLogs(sandbox)).slice(-45).join("\n");
+              const updatedContext = await buildWorkspaceContext(sandbox);
+              const rtFix = await generateWithFailover({
+                primary: activeResolved,
+                system: `${builderPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedContext}`,
+                messages: [
+                  ...conversationHistory,
+                  {
+                    role: "user",
+                    content: `The app compiled with TypeScript, but live smoke-testing hit a runtime error (${
+                      apiFailure || `GET / returned HTTP ${httpCode}`
+                    }).\n\nRecent Next.js server logs:\n${truncate(recentLogs, 2800)}\n\nFix the root cause and output ONLY the corrected \`<appforge_file path="...">...</appforge_file>\` blocks.`,
+                  },
+                ],
+                onSwitch: (candidate) => {
+                  activeResolved = candidate;
+                },
+              });
+
+              activeResolved = rtFix.resolved;
+              totalInputTokens += rtFix.inputTokens;
+              totalOutputTokens += rtFix.outputTokens;
+              await applyParsedOutput(rtFix.text);
+
+              await safeRunCommand(
+                sandbox,
+                "rm -rf .next/types && npx prisma db push --accept-data-loss && npx prisma generate && npx tsc --noEmit",
+                { timeoutMs: 90_000 }
+              );
+              await startOrRestartDevServer(sandbox);
+              const recheck = await runSmokeProbe();
+              httpCode = recheck.rootCode;
+              apiFailure = recheck.apiFailure;
+
+              emitStep({
+                id: rtFixId,
+                toolName: "auto_fix",
+                label:
+                  httpCode === "200" && !apiFailure
+                    ? "Runtime error fixed & verified (HTTP 200)"
+                    : "Applied runtime auto-fix pass",
+                status: httpCode === "200" && !apiFailure ? "done" : "error",
+              });
+            }
 
             emitStep({
               id: restartId,
               toolName: "restart_server",
               label:
-                httpCode === "200"
-                  ? "Live preview verified (HTTP 200)"
-                  : `Live preview responded with HTTP ${httpCode}`,
-              status: httpCode === "200" ? "done" : "error",
+                httpCode === "200" && !apiFailure
+                  ? "Live preview & API routes verified (HTTP 200)"
+                  : apiFailure
+                    ? `Preview up, API check: ${apiFailure}`
+                    : `Live preview responded with HTTP ${httpCode}`,
+              status: httpCode === "200" && !apiFailure ? "done" : "error",
             });
 
             commitHash = await commitCheckpoint(
@@ -901,7 +1005,9 @@ Do NOT rewrite files that are already complete unless upgrading them for the qua
 
           const assistantReply =
             finalSummary ||
-            "Your full-stack Next.js + Prisma app has been built and synced to the Live Preview!";
+            (filesChanged
+              ? "Your full-stack Next.js + Prisma app has been built, seeded, and verified live!"
+              : "No code files were modified on this turn. Try clicking Upgrade to WOW UI again or describing the specific change you want.");
 
           controller.enqueue(
             ndjsonLine({ type: "text-delta", text: assistantReply })

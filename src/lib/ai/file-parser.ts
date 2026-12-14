@@ -23,10 +23,60 @@ function cleanFileContent(raw: string): string {
   return `${content}\n`;
 }
 
+function sanitizeFilePath(raw: string): string | null {
+  const cleaned = raw
+    .trim()
+    .replace(/^['"`]+|['"`]+$/g, "")
+    .replace(/^\/+/, "")
+    .replace(/^\.\//, "");
+  if (!cleaned || cleaned.includes("..") || cleaned.includes("\n")) return null;
+  // Must look like a valid project file path
+  if (!/^[a-zA-Z0-9._/@-]+$/.test(cleaned)) return null;
+  return cleaned;
+}
+
+/**
+ * Fallback parser if a model outputs markdown fenced code blocks with explicit paths like:
+ *   ### `src/app/page.tsx`
+ *   ```tsx
+ *   ...
+ *   ```
+ * or ```tsx path="src/app/page.tsx"
+ */
+function parseMarkdownFallbackFiles(rawText: string): ParsedFileWrite[] {
+  const results: ParsedFileWrite[] = [];
+  const seen = new Set<string>();
+
+  // Pattern 1: ```lang path="src/..." or ```lang file="src/..."
+  const fenceAttrRegex =
+    /```[a-zA-Z0-9_-]*\s+(?:path|file)=["']([^"']+)["']\s*\r?\n([\s\S]*?)```/gi;
+  let m: RegExpExecArray | null;
+  while ((m = fenceAttrRegex.exec(rawText)) !== null) {
+    const filePath = sanitizeFilePath(m[1]);
+    if (!filePath || seen.has(filePath)) continue;
+    seen.add(filePath);
+    results.push({ path: filePath, content: cleanFileContent(m[2]) });
+  }
+
+  if (results.length > 0) return results;
+
+  // Pattern 2: Heading or bold filename immediately before a fenced block
+  const headingFenceRegex =
+    /(?:^|\n)(?:#{1,4}\s+|(?:\*\*|`)?)(?:File:\s*)?`?((?:src|prisma|public)\/[a-zA-Z0-9._/[\]-]+\.[a-zA-Z0-9]+|package\.json|next\.config\.[a-z]+)`?(?:\*\*)?\s*\r?\n```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)```/gi;
+  while ((m = headingFenceRegex.exec(rawText)) !== null) {
+    const filePath = sanitizeFilePath(m[1]);
+    if (!filePath || seen.has(filePath)) continue;
+    seen.add(filePath);
+    results.push({ path: filePath, content: cleanFileContent(m[2]) });
+  }
+
+  return results;
+}
+
 /**
  * Extracts <appforge_file path="...">...</appforge_file> and <appforge_delete path="..." />
- * blocks from generated LLM output. Also detects truncated/unclosed file tags so the
- * orchestrator can automatically continue generating the remaining files.
+ * blocks from generated LLM output. Falls back to labeled markdown code blocks if needed,
+ * and detects truncated/unclosed file tags so the orchestrator can continue cleanly.
  */
 export function parseAgentOutput(rawText: string): ParsedAgentOutput {
   const writes: ParsedFileWrite[] = [];
@@ -37,8 +87,8 @@ export function parseAgentOutput(rawText: string): ParsedAgentOutput {
   let match: RegExpExecArray | null;
 
   while ((match = fileRegex.exec(rawText)) !== null) {
-    const filePath = match[1].trim().replace(/^\/+/, "");
-    if (!filePath || filePath.includes("..")) continue;
+    const filePath = sanitizeFilePath(match[1]);
+    if (!filePath) continue;
     writes.push({
       path: filePath,
       content: cleanFileContent(match[2]),
@@ -47,8 +97,8 @@ export function parseAgentOutput(rawText: string): ParsedAgentOutput {
 
   const deleteRegex = /<appforge_delete\s+path=["']([^"']+)["']\s*\/?>/gi;
   while ((match = deleteRegex.exec(rawText)) !== null) {
-    const filePath = match[1].trim().replace(/^\/+/, "");
-    if (!filePath || filePath.includes("..")) continue;
+    const filePath = sanitizeFilePath(match[1]);
+    if (!filePath) continue;
     deletes.push(filePath);
   }
 
@@ -65,6 +115,15 @@ export function parseAgentOutput(rawText: string): ParsedAgentOutput {
 
   if (unclosedMatch) {
     remainder = remainder.slice(0, unclosedMatch.index);
+  }
+
+  // Fallback: if no XML file tags were found at all, attempt labeled markdown block extraction
+  if (writes.length === 0 && !hasIncompleteTag) {
+    const fallbackWrites = parseMarkdownFallbackFiles(rawText);
+    if (fallbackWrites.length > 0) {
+      writes.push(...fallbackWrites);
+      remainder = remainder.replace(/```[\s\S]*?```/g, "");
+    }
   }
 
   const summary = remainder
