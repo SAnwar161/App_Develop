@@ -671,7 +671,9 @@ export async function POST(request: Request) {
               }
               if (
                 file.content.includes("@/components/ui/") ||
-                file.content.includes("@/lib/utils")
+                file.content.includes("@/lib/utils") ||
+                file.content.includes("@/lib/auth") ||
+                file.content.includes("@/lib/media")
               ) {
                 needsUiKitFiles = true;
                 requestedPackages.add("clsx");

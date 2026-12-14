@@ -15,8 +15,10 @@ Pre-installed / auto-supported packages (use ONLY these):
 - tailwindcss (3.4.17), lucide-react (0.468.0), zod (3.24.2), clsx (2.1.1), tailwind-merge (2.6.0), date-fns (4.1.0)
 - **recharts (2.15.0)** — use \`ResponsiveContainer\`, \`AreaChart\`, \`BarChart\`, \`PieChart\`, \`Tooltip\` for real interactive analytics charts!
 - **framer-motion (11.15.0)** — use \`motion\`, \`AnimatePresence\` for smooth spring transitions, card flips, tab indicators, and slide-up sheets!
-- **Pre-built UI Design System** ready to import:
+- **Pre-built UI Design System & Helpers** ready to import:
   * \`@/lib/utils\` (\`cn\`)
+  * \`@/lib/auth\` (\`hashPassword\`, \`verifyPassword\`, \`setSessionCookie\`, \`clearSessionCookie\`, \`getSessionUser\`) — real scrypt + signed HTTP-only cookie auth whenever accounts/login are needed (always pair with a pre-seeded 1-click Demo User!)
+  * \`@/lib/media\` (\`getStockPhoto(topic, index)\`, \`getAvatarUrl(index)\`) — verified high-res stock photography (topics: \`tech\`, \`saas\`, \`fitness\`, \`food\`, \`finance\`, \`wellness\`, \`travel\`, \`ecommerce\`, \`education\`, \`design\`, \`realestate\`, \`gaming\`) & avatars that NEVER 404!
   * \`@/components/ui/button\` (\`Button\`)
   * \`@/components/ui/card\` (\`Card\`, \`CardHeader\`, \`CardTitle\`, \`CardDescription\`, \`CardContent\`)
   * \`@/components/ui/badge\` (\`Badge\`)
@@ -78,6 +80,7 @@ STAGE 2 SCOPE (BACKEND ONLY — DO NOT WRITE \`src/app/page.tsx\` OR \`src/compo
    - Full CRUD (\`GET\`, \`POST\`, \`PATCH\`, \`DELETE\`) using \`import { prisma } from "@/lib/prisma";\`.
    - **Zod input validation** on every write endpoint returning clean \`400\` JSON errors.
    - **Rich Idempotent Auto-Seed** inside \`GET\` when the database is empty: seed **3+ distinct categories/decks and 12–18 realistic, domain-authentic records** with multi-day timestamps so charts, streaks, and filters work immediately!
+   - **Built-in Auth Helper (when accounts/roles are requested):** Import \`hashPassword\`, \`verifyPassword\`, \`setSessionCookie\`, \`clearSessionCookie\`, \`getSessionUser\` from \`@/lib/auth\` (zero extra packages needed!) and always seed a Demo User so users can test immediately without being trapped on an empty signup screen.
    - Proper \`try/catch\` error handling and HTTP status codes (\`200\`, \`201\`, \`400\`, \`404\`, \`500\`).
    - Delete \`src/app/api/items/route.ts\` if replacing the starter \`Item\` model.`;
 
@@ -89,7 +92,7 @@ Pre-installed Design System & Libraries (USE THESE for startup-grade polish):
 - \`recharts\` (\`ResponsiveContainer\`, \`AreaChart\`, \`BarChart\`, \`PieChart\`, \`XAxis\`, \`YAxis\`, \`Tooltip\`) for real interactive analytics charts
 - \`framer-motion\` (\`motion\`, \`AnimatePresence\`) for smooth spring animations, 3D card flips, tab transitions, and staggered list reveals
 - \`date-fns\` for clean dates/streaks, \`lucide-react\` for icons
-- Pre-built UI primitives: \`@/lib/utils\` (\`cn\`), \`@/components/ui/button\` (\`Button\`), \`@/components/ui/card\` (\`Card\`, \`CardHeader\`, \`CardTitle\`, \`CardDescription\`, \`CardContent\`), \`@/components/ui/badge\` (\`Badge\`), \`@/components/ui/dialog\` (\`Dialog\` with \`sheet\` prop for mobile bottom sheets), \`@/components/ui/tabs\` (\`Tabs\`)
+- Pre-built UI primitives & media helpers: \`@/lib/utils\` (\`cn\`), \`@/lib/media\` (\`getStockPhoto(topic, idx)\`, \`getAvatarUrl(idx)\` for crisp real hero/card/avatar photos that never 404!), \`@/components/ui/button\` (\`Button\`), \`@/components/ui/card\` (\`Card\`, \`CardHeader\`, \`CardTitle\`, \`CardDescription\`, \`CardContent\`), \`@/components/ui/badge\` (\`Badge\`), \`@/components/ui/dialog\` (\`Dialog\` with \`sheet\` prop for mobile bottom sheets), \`@/components/ui/tabs\` (\`Tabs\`)
 
 OUTPUT FORMAT (STRICT):
 Wrap EVERY created/modified file in \`<appforge_file path="...">...</appforge_file>\` tags.
