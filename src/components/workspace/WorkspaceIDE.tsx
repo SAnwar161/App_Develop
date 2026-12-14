@@ -9,6 +9,7 @@ import {
   Bug,
   Check,
   CheckCircle2,
+  ChevronDown,
   Cloud,
   Code2,
   Cpu,
@@ -25,6 +26,7 @@ import {
   Loader2,
   Lock,
   Monitor,
+  Package,
   RefreshCw,
   Rocket,
   RotateCcw,
@@ -154,6 +156,8 @@ export function WorkspaceIDE({
   const [proGateFeature, setProGateFeature] = useState<string | null>(null);
 
   // Phase 4: 1-Vercel-Project-per-User deployment state
+  const [showShipMenu, setShowShipMenu] = useState(false);
+  const shipMenuRef = useRef<HTMLDivElement>(null);
   const [showDeployMenu, setShowDeployMenu] = useState(false);
   const [deploying, setDeploying] = useState(false);
   const [unpublishing, setUnpublishing] = useState(false);
@@ -226,6 +230,17 @@ export function WorkspaceIDE({
     setToast(text);
     setTimeout(() => setToast(null), 3500);
   }, []);
+
+  useEffect(() => {
+    if (!showShipMenu) return;
+    function handleOutside(e: MouseEvent) {
+      if (shipMenuRef.current && !shipMenuRef.current.contains(e.target as Node)) {
+        setShowShipMenu(false);
+      }
+    }
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, [showShipMenu]);
 
   const handleEnvSynced = useCallback(
     ({ count, restartedServer }: { count: number; restartedServer: boolean }) => {
@@ -900,6 +915,7 @@ export function WorkspaceIDE({
     appendLog("Packaging project into a downloadable ZIP archive...");
     try {
       const params = new URLSearchParams({
+        projectId,
         sandboxId,
         name: projectName,
       });
@@ -1316,28 +1332,6 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
         </div>
 
         <div className="flex items-center gap-2">
-          {/* Save Snapshot */}
-          <button
-            type="button"
-            disabled={!sandboxId || snapshotSaving}
-            onClick={handleManualSnapshot}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-slate-300 transition hover:border-slate-500 hover:text-white disabled:opacity-50"
-            title="Save code, SQLite DB & Git history to Supabase Storage"
-          >
-            {snapshotSaving ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-400" />
-            ) : (
-              <Cloud
-                className={`h-3.5 w-3.5 ${
-                  lastSnapshotSaved ? "text-emerald-400" : "text-slate-400"
-                }`}
-              />
-            )}
-            <span className="hidden md:inline">
-              {lastSnapshotSaved ? "Snapshot Saved" : "Save Snapshot"}
-            </span>
-          </button>
-
           {/* Undo + Version History */}
           <div className="relative flex items-center">
             <button
@@ -1357,7 +1351,12 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
             <button
               type="button"
               disabled={!sandboxId || history.length === 0}
-              onClick={() => setShowHistoryMenu((v) => !v)}
+              onClick={() => {
+                setShowShipMenu(false);
+                setShowDeployMenu(false);
+                setShowDeleteMenu(false);
+                setShowHistoryMenu((v) => !v);
+              }}
               className="inline-flex items-center rounded-r-lg border border-l-0 border-border bg-surface px-2 py-1.5 text-xs text-slate-300 transition hover:text-white disabled:opacity-50"
               title="View Git version checkpoints"
             >
@@ -1405,122 +1404,259 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
             )}
           </div>
 
-          {/* Per-App Secrets / Env Vars */}
-          <button
-            type="button"
-            onClick={() => setShowEnvModal(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-slate-300 transition hover:border-slate-500 hover:text-white"
-            title="Manage per-app environment variables & API keys (synced to E2B .env & Vercel)"
-          >
-            <KeyRound className="h-3.5 w-3.5 text-amber-400" />
-            <span className="hidden sm:inline">Secrets</span>
-            {envVarCount > 0 && (
-              <span className="rounded-full bg-indigo-500/25 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-indigo-200">
-                {envVarCount}
-              </span>
-            )}
-          </button>
+          {/* Unified Export, Secrets & App Tools Menu */}
+          <div className="relative" ref={shipMenuRef}>
+            <button
+              type="button"
+              onClick={() => {
+                setShowHistoryMenu(false);
+                setShowDeployMenu(false);
+                setShowDeleteMenu(false);
+                setShowShipMenu((v) => !v);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-500 hover:text-white"
+              title="Snapshots, Secrets, ZIP, GitHub, Expo Mobile & App Settings"
+            >
+              {exportingZip || snapshotSaving ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-400" />
+              ) : (
+                <Package className="h-3.5 w-3.5 text-indigo-400" />
+              )}
+              <span>Export &amp; Ship</span>
+              {envVarCount > 0 && (
+                <span className="rounded-full bg-indigo-500/25 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-indigo-200">
+                  {envVarCount}
+                </span>
+              )}
+              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+            </button>
 
-          {/* Export ZIP */}
-          <button
-            type="button"
-            disabled={!sandboxId || exportingZip}
-            onClick={() => {
-              if (!canExportCode) {
-                setProGateFeature("Export Source Code (ZIP)");
-                return;
-              }
-              void handleExportZip();
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-slate-300 transition hover:border-slate-500 hover:text-white disabled:opacity-50"
-            title={
-              canExportCode
-                ? "Download full Next.js + Prisma source code as ZIP"
-                : "Pro Studio feature — upgrade on /billing to export ZIP"
-            }
-          >
-            {exportingZip ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : !canExportCode ? (
-              <Lock className="h-3.5 w-3.5 text-amber-400" />
-            ) : (
-              <Download className="h-3.5 w-3.5" />
-            )}
-            <span className="hidden sm:inline">Export ZIP</span>
-            {!canExportCode && (
-              <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[9px] font-semibold uppercase text-amber-300">
-                PRO
-              </span>
-            )}
-          </button>
+            {showShipMenu && (
+              <div className="absolute right-0 top-10 z-50 w-72 rounded-xl border border-border bg-panel p-1.5 shadow-2xl">
+                <p className="px-2.5 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Workspace &amp; Config
+                </p>
 
-          {/* 1-Click Push to GitHub */}
-          <button
-            type="button"
-            disabled={!sandboxId}
-            onClick={() => {
-              if (!canExportCode) {
-                setProGateFeature("1-Click Push to GitHub");
-                return;
-              }
-              setShowGitHubModal(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-slate-300 transition hover:border-slate-500 hover:text-white disabled:opacity-50"
-            title={
-              canExportCode
-                ? "Push generated app to a new or existing GitHub repository"
-                : "Pro Studio feature — upgrade on /billing to push to GitHub"
-            }
-          >
-            {!canExportCode ? (
-              <Lock className="h-3.5 w-3.5 text-amber-400" />
-            ) : (
-              <GitBranch className="h-3.5 w-3.5 text-sky-400" />
-            )}
-            <span className="hidden md:inline">GitHub</span>
-            {!canExportCode && (
-              <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[9px] font-semibold uppercase text-amber-300">
-                PRO
-              </span>
-            )}
-          </button>
+                <button
+                  type="button"
+                  disabled={!sandboxId || snapshotSaving}
+                  onClick={() => {
+                    setShowShipMenu(false);
+                    void handleManualSnapshot();
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-200 transition hover:bg-surface disabled:opacity-50"
+                >
+                  <span className="flex items-center gap-2">
+                    <Cloud
+                      className={`h-3.5 w-3.5 ${
+                        lastSnapshotSaved ? "text-emerald-400" : "text-slate-400"
+                      }`}
+                    />
+                    <span>
+                      <span className="block font-medium">
+                        {lastSnapshotSaved ? "Snapshot Saved" : "Save Cloud Snapshot"}
+                      </span>
+                      <span className="block text-[10px] text-slate-400">
+                        Back up code, SQLite DB &amp; Git history
+                      </span>
+                    </span>
+                  </span>
+                  {lastSnapshotSaved && (
+                    <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  )}
+                </button>
 
-          {/* Expo Mobile Store Export (Play Store & iOS App Store) */}
-          <button
-            type="button"
-            onClick={() => {
-              if (!canExportCode) {
-                setProGateFeature("Expo Play Store & iOS App Store Export");
-                return;
-              }
-              setShowExpoModal(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-slate-300 transition hover:border-emerald-500/60 hover:text-white"
-            title={
-              canExportCode
-                ? "Download or push Expo EAS project for Google Play Store & Apple App Store"
-                : "Pro Studio feature — upgrade on /billing to export for Play Store & iOS"
-            }
-          >
-            {!canExportCode ? (
-              <Lock className="h-3.5 w-3.5 text-amber-400" />
-            ) : (
-              <Smartphone className="h-3.5 w-3.5 text-emerald-400" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowShipMenu(false);
+                    setShowEnvModal(true);
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-200 transition hover:bg-surface"
+                >
+                  <span className="flex items-center gap-2">
+                    <KeyRound className="h-3.5 w-3.5 text-amber-400" />
+                    <span>
+                      <span className="block font-medium">Secrets &amp; API Keys</span>
+                      <span className="block text-[10px] text-slate-400">
+                        Synced to sandbox .env &amp; Vercel
+                      </span>
+                    </span>
+                  </span>
+                  {envVarCount > 0 && (
+                    <span className="rounded-full bg-indigo-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-200">
+                      {envVarCount}
+                    </span>
+                  )}
+                </button>
+
+                <div className="my-1.5 border-t border-border/70" />
+                <p className="px-2.5 pb-1 pt-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Export Code &amp; Mobile
+                </p>
+
+                <button
+                  type="button"
+                  disabled={!sandboxId || exportingZip}
+                  onClick={() => {
+                    setShowShipMenu(false);
+                    if (!canExportCode) {
+                      setProGateFeature("Export Source Code (ZIP)");
+                      return;
+                    }
+                    void handleExportZip();
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-200 transition hover:bg-surface disabled:opacity-50"
+                >
+                  <span className="flex items-center gap-2">
+                    {!canExportCode ? (
+                      <Lock className="h-3.5 w-3.5 text-amber-400" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5 text-indigo-400" />
+                    )}
+                    <span>
+                      <span className="block font-medium">Download Source ZIP</span>
+                      <span className="block text-[10px] text-slate-400">
+                        Full Next.js + Prisma codebase
+                      </span>
+                    </span>
+                  </span>
+                  {!canExportCode && (
+                    <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-amber-300">
+                      PRO
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!sandboxId}
+                  onClick={() => {
+                    setShowShipMenu(false);
+                    if (!canExportCode) {
+                      setProGateFeature("1-Click Push to GitHub");
+                      return;
+                    }
+                    setShowGitHubModal(true);
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-200 transition hover:bg-surface disabled:opacity-50"
+                >
+                  <span className="flex items-center gap-2">
+                    {!canExportCode ? (
+                      <Lock className="h-3.5 w-3.5 text-amber-400" />
+                    ) : (
+                      <GitBranch className="h-3.5 w-3.5 text-sky-400" />
+                    )}
+                    <span>
+                      <span className="block font-medium">Push to GitHub</span>
+                      <span className="block text-[10px] text-slate-400">
+                        Create or sync a GitHub repo
+                      </span>
+                    </span>
+                  </span>
+                  {!canExportCode && (
+                    <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-amber-300">
+                      PRO
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowShipMenu(false);
+                    if (!canExportCode) {
+                      setProGateFeature("Expo Play Store & iOS App Store Export");
+                      return;
+                    }
+                    setShowExpoModal(true);
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-200 transition hover:bg-surface"
+                >
+                  <span className="flex items-center gap-2">
+                    {!canExportCode ? (
+                      <Lock className="h-3.5 w-3.5 text-amber-400" />
+                    ) : (
+                      <Smartphone className="h-3.5 w-3.5 text-emerald-400" />
+                    )}
+                    <span>
+                      <span className="block font-medium">Expo Play Store &amp; iOS</span>
+                      <span className="block text-[10px] text-slate-400">
+                        EAS Build package for mobile stores
+                      </span>
+                    </span>
+                  </span>
+                  {!canExportCode && (
+                    <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-amber-300">
+                      PRO
+                    </span>
+                  )}
+                </button>
+
+                <div className="my-1.5 border-t border-border/70" />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowShipMenu(false);
+                    setShowDeleteMenu(true);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-rose-300 transition hover:bg-rose-500/10 hover:text-rose-200"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Delete App...</span>
+                </button>
+              </div>
             )}
-            <span className="hidden lg:inline">Expo iOS/Android</span>
-            {!canExportCode && (
-              <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[9px] font-semibold uppercase text-amber-300">
-                PRO
-              </span>
+
+            {showDeleteMenu && (
+              <div className="absolute right-0 top-10 z-50 w-72 rounded-xl border border-rose-500/30 bg-panel p-3.5 shadow-2xl">
+                <p className="text-xs font-semibold text-white">
+                  Delete &ldquo;{projectName}&rdquo;?
+                </p>
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                  Permanently removes this app, stops its E2B sandbox, deletes
+                  its cloud snapshot, and unpublishes its Vercel deployment
+                  (without affecting your other apps).
+                </p>
+                <div className="mt-3 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={deletingProject}
+                    onClick={() => setShowDeleteMenu(false)}
+                    className="rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-slate-300 hover:text-white disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingProject}
+                    onClick={handleDeleteProject}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                  >
+                    {deletingProject ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                    {deletingProject ? "Deleting..." : "Delete App"}
+                  </button>
+                </div>
+              </div>
             )}
-          </button>
+          </div>
 
           {/* Phase 4: 1-Vercel-Project-per-User Deploy */}
           <div className="relative">
             <button
               type="button"
               disabled={!sandboxId}
-              onClick={() => setShowDeployMenu((v) => !v)}
+              onClick={() => {
+                setShowHistoryMenu(false);
+                setShowShipMenu(false);
+                setShowDeleteMenu(false);
+                setShowDeployMenu((v) => !v);
+              }}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition disabled:opacity-50 ${
                 deployReadyState === "READY"
                   ? "bg-emerald-600 hover:bg-emerald-500"
@@ -1655,54 +1791,6 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
                       )}
                     </button>
                   )}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Delete App (available at any stage) */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setShowDeleteMenu((v) => !v)}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface text-slate-400 transition hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-400"
-              title="Delete this app"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-
-            {showDeleteMenu && (
-              <div className="absolute right-0 top-10 z-50 w-72 rounded-xl border border-rose-500/30 bg-panel p-3.5 shadow-2xl">
-                <p className="text-xs font-semibold text-white">
-                  Delete &ldquo;{projectName}&rdquo;?
-                </p>
-                <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
-                  Permanently removes this app, stops its E2B sandbox, deletes
-                  its cloud snapshot, and unpublishes its Vercel deployment
-                  (without affecting your other apps).
-                </p>
-                <div className="mt-3 flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    disabled={deletingProject}
-                    onClick={() => setShowDeleteMenu(false)}
-                    className="rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-slate-300 hover:text-white disabled:opacity-50"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    disabled={deletingProject}
-                    onClick={handleDeleteProject}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
-                  >
-                    {deletingProject ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Trash2 className="h-3.5 w-3.5" />
-                    )}
-                    {deletingProject ? "Deleting..." : "Delete App"}
-                  </button>
                 </div>
               </div>
             )}
