@@ -5,7 +5,7 @@ import { isSupabaseConfigured } from "@/lib/supabase/config";
 export async function GET() {
   const ai = getProviderStatus();
   return NextResponse.json({
-    routeLLM: ai.hasGemini || ai.hasGrok,
+    routeLLM: ai.hasAny,
     supabase: isSupabaseConfigured(),
     e2b: Boolean(process.env.E2B_API_KEY),
     vercel: Boolean(process.env.VERCEL_API_TOKEN),

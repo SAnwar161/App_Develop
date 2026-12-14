@@ -271,11 +271,14 @@ async function generateWithFailover(params: {
 }> {
   const hasImages = Boolean(params.images && params.images.length > 0);
   const rawCandidates = [params.primary, ...getFallbackModels(params.primary)];
-  // When images are attached, prioritize vision-capable Gemini models first
+  const isVisionProvider = (p: ResolvedModel["provider"]) =>
+    p === "anthropic" || p === "openai" || p === "gemini";
+
+  // When images are attached, prioritize vision-capable engines first
   const candidates = hasImages
     ? [
-        ...rawCandidates.filter((c) => c.provider === "gemini"),
-        ...rawCandidates.filter((c) => c.provider !== "gemini"),
+        ...rawCandidates.filter((c) => isVisionProvider(c.provider)),
+        ...rawCandidates.filter((c) => !isVisionProvider(c.provider)),
       ]
     : rawCandidates;
 
@@ -288,10 +291,14 @@ async function generateWithFailover(params: {
     }
 
     try {
-      // Give Groq compact system prompt + 6.5k output (within free-tier TPM) and Gemini full 45k context + 24k output
+      // Per-provider output budgets & context sizing
       const maxOutputTokens =
         params.maxTokensOverride ??
-        (candidate.provider === "groq" ? 6500 : 24576);
+        (candidate.provider === "groq"
+          ? 6500
+          : candidate.provider === "gemini"
+            ? 24576
+            : 16384);
       const effectiveSystem =
         candidate.provider === "groq" && params.compactSystem
           ? params.compactSystem
@@ -302,7 +309,7 @@ async function generateWithFailover(params: {
           : params.messages;
       const modelMessages = buildModelMessages(
         effectiveMessages,
-        candidate.provider === "gemini" ? params.images : undefined
+        isVisionProvider(candidate.provider) ? params.images : undefined
       );
 
       const isGemini3 =
@@ -381,11 +388,8 @@ export async function POST(request: Request) {
       .reverse()
       .find((m) => m.role === "user");
 
-    // Automatically select vision-capable Gemini Pro when reference screenshots are attached
-    const effectiveChoice: ModelChoice =
-      images && images.length > 0 && modelChoice === "auto"
-        ? "gemini-pro"
-        : (modelChoice as ModelChoice);
+    // RouteLLM automatically selects a vision-capable flagship engine when screenshots are attached
+    const effectiveChoice: ModelChoice = modelChoice as ModelChoice;
 
     const resolved = resolveModel(effectiveChoice, task as TaskKind);
 

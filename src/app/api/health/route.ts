@@ -12,7 +12,7 @@ export async function GET() {
     ok: true,
     timestamp: new Date().toISOString(),
     integrations: {
-      routeLLM: ai.hasGemini || ai.hasGrok,
+      routeLLM: ai.hasAny,
       supabase: isSupabaseConfigured(),
       supabaseAdmin: isSupabaseAdminConfigured(),
       e2b: isE2BConfigured(),

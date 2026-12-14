@@ -1,5 +1,7 @@
+import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createGroq } from "@ai-sdk/groq";
+import { createOpenAI } from "@ai-sdk/openai";
 import { createXai } from "@ai-sdk/xai";
 import type { LanguageModel } from "ai";
 import type { ModelChoice, ModelOption, TaskKind } from "@/lib/types";
@@ -14,11 +16,28 @@ export const MODEL_OPTIONS: ModelOption[] = [
   },
 ];
 
+export type InternalProvider =
+  | "anthropic"
+  | "openai"
+  | "gemini"
+  | "groq"
+  | "grok";
+
+type InternalTarget =
+  | "anthropic-pro"
+  | "anthropic-fast"
+  | "openai-pro"
+  | "openai-fast"
+  | "gemini-pro"
+  | "gemini-flash"
+  | "grok-pro"
+  | "grok-fast";
+
 export interface ResolvedModel {
   model: LanguageModel;
-  provider: "gemini" | "groq" | "grok";
+  provider: InternalProvider;
   modelId: string;
-  choiceUsed: Exclude<ModelChoice, "auto">;
+  choiceUsed: InternalTarget;
 }
 
 function getSecondaryKeyInfo() {
@@ -40,17 +59,33 @@ function getSecondaryKeyInfo() {
 
 function getConfiguredProviders() {
   const secondary = getSecondaryKeyInfo();
+  const hasAnthropic = Boolean(process.env.ANTHROPIC_API_KEY?.trim());
+  const hasOpenAI = Boolean(process.env.OPENAI_API_KEY?.trim());
+  const hasGemini = Boolean(process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim());
+  const hasGrok = Boolean(secondary.kind);
+
   return {
-    hasGemini: Boolean(process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim()),
-    hasGrok: Boolean(secondary.kind),
+    hasAnthropic,
+    hasOpenAI,
+    hasGemini,
+    hasGrok,
+    hasAny: hasAnthropic || hasOpenAI || hasGemini || hasGrok,
     secondaryKind: secondary.kind,
   };
 }
 
 function getModelIds() {
   return {
-    geminiFast: process.env.GEMINI_FAST_MODEL?.trim() || "gemini-3.5-flash-lite",
-    geminiPro: process.env.GEMINI_PRO_MODEL?.trim() || "gemini-3-flash-preview",
+    anthropicPro:
+      process.env.ANTHROPIC_PRO_MODEL?.trim() || "claude-sonnet-4-5",
+    anthropicFast:
+      process.env.ANTHROPIC_FAST_MODEL?.trim() || "claude-haiku-4-5",
+    openaiPro: process.env.OPENAI_PRO_MODEL?.trim() || "gpt-4.1",
+    openaiFast: process.env.OPENAI_FAST_MODEL?.trim() || "gpt-4.1-mini",
+    geminiFast:
+      process.env.GEMINI_FAST_MODEL?.trim() || "gemini-3.5-flash-lite",
+    geminiPro:
+      process.env.GEMINI_PRO_MODEL?.trim() || "gemini-3-flash-preview",
     groqFast: process.env.GROQ_FAST_MODEL?.trim() || "qwen/qwen3.8-27b",
     groqPro: process.env.GROQ_PRO_MODEL?.trim() || "openai/gpt-oss-120b",
     grokFast: process.env.GROK_FAST_MODEL?.trim() || "grok-4.20-non-reasoning",
@@ -58,14 +93,39 @@ function getModelIds() {
   };
 }
 
-function instantiateChoice(
-  target: Exclude<ModelChoice, "auto">
-): ResolvedModel | null {
+function instantiateTarget(target: InternalTarget): ResolvedModel | null {
   const ids = getModelIds();
-  const geminiKey = process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim() || "";
-  const secondary = getSecondaryKeyInfo();
+
+  if (target === "anthropic-pro" || target === "anthropic-fast") {
+    const apiKey = process.env.ANTHROPIC_API_KEY?.trim() || "";
+    if (!apiKey) return null;
+    const anthropic = createAnthropic({ apiKey });
+    const modelId =
+      target === "anthropic-fast" ? ids.anthropicFast : ids.anthropicPro;
+    return {
+      model: anthropic(modelId),
+      provider: "anthropic",
+      modelId,
+      choiceUsed: target,
+    };
+  }
+
+  if (target === "openai-pro" || target === "openai-fast") {
+    const apiKey = process.env.OPENAI_API_KEY?.trim() || "";
+    if (!apiKey) return null;
+    const openai = createOpenAI({ apiKey });
+    const modelId =
+      target === "openai-fast" ? ids.openaiFast : ids.openaiPro;
+    return {
+      model: openai(modelId),
+      provider: "openai",
+      modelId,
+      choiceUsed: target,
+    };
+  }
 
   if (target === "gemini-flash" || target === "gemini-pro") {
+    const geminiKey = process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim() || "";
     if (!geminiKey) return null;
     const google = createGoogleGenerativeAI({ apiKey: geminiKey });
     const modelId = target === "gemini-flash" ? ids.geminiFast : ids.geminiPro;
@@ -77,6 +137,7 @@ function instantiateChoice(
     };
   }
 
+  const secondary = getSecondaryKeyInfo();
   if (!secondary.kind || !secondary.apiKey) return null;
 
   if (secondary.kind === "groq") {
@@ -101,64 +162,83 @@ function instantiateChoice(
 }
 
 /**
- * RouteLLM-lite router across Google Gemini and Groq/xAI Grok.
- * - Uses Groq/Grok for fast interviews, quick edits, and second-opinion debugging to save Gemini daily quota.
- * - Uses Gemini Pro (or Groq Pro) for full-stack scaffolding.
- * - Gracefully falls back if only one provider key is configured.
+ * Auto (RouteLLM) multi-provider router across Anthropic, OpenAI, Google Gemini, and Groq/xAI.
+ * Automatically promotes flagship coding engines (Anthropic/OpenAI) if keys are configured,
+ * while preserving seamless Gemini + Groq operation with zero config changes.
  */
 export function resolveModel(
   choice: ModelChoice,
   task: TaskKind
 ): ResolvedModel | null {
-  const { hasGemini, hasGrok } = getConfiguredProviders();
-  if (!hasGemini && !hasGrok) {
+  const status = getConfiguredProviders();
+  if (!status.hasAny) {
     return null;
   }
 
-  let target: Exclude<ModelChoice, "auto">;
+  const priorityOrder: InternalTarget[] =
+    choice !== "auto"
+      ? [choice]
+      : task === "interview"
+        ? ["grok-fast", "anthropic-fast", "openai-fast", "gemini-flash", "gemini-pro"]
+        : task === "edit" || task === "debug"
+          ? ["anthropic-pro", "openai-pro", "grok-pro", "gemini-pro", "gemini-flash"]
+          : [
+              // scaffold: flagship high-output coding models first
+              "anthropic-pro",
+              "openai-pro",
+              "gemini-pro",
+              "grok-pro",
+              "gemini-flash",
+            ];
 
-  if (choice === "auto") {
-    switch (task) {
-      case "interview":
-        // Route interviews to fast Groq/Grok first so Gemini quota is preserved for full-stack builds
-        target = hasGrok ? "grok-fast" : "gemini-flash";
-        break;
-      case "edit":
-        target = hasGrok ? "grok-pro" : "gemini-flash";
-        break;
-      case "debug":
-        target = hasGrok ? "grok-pro" : "gemini-pro";
-        break;
-      case "scaffold":
-      default:
-        // Prefer high-output Gemini Pro (16k tokens) first for rich, complete, WOW-factor MVPs; fails over to Groq automatically
-        target = hasGemini ? "gemini-pro" : "grok-pro";
-        break;
-    }
-  } else {
-    target = choice;
-    if (target.startsWith("gemini") && !hasGemini && hasGrok) {
-      target = target === "gemini-flash" ? "grok-fast" : "grok-pro";
-    } else if (target.startsWith("grok") && !hasGrok && hasGemini) {
-      target = target === "grok-fast" ? "gemini-flash" : "gemini-pro";
-    }
+  for (const target of priorityOrder) {
+    const inst = instantiateTarget(target);
+    if (inst) return inst;
   }
 
-  return instantiateChoice(target);
+  // Final safety fallback across every known target
+  const allTargets: InternalTarget[] = [
+    "anthropic-pro",
+    "openai-pro",
+    "gemini-pro",
+    "grok-pro",
+    "anthropic-fast",
+    "openai-fast",
+    "gemini-flash",
+    "grok-fast",
+  ];
+  for (const target of allTargets) {
+    const inst = instantiateTarget(target);
+    if (inst) return inst;
+  }
+
+  return null;
 }
 
 /**
- * Ordered cross-provider fallback list when a model hits 429 / quota limits.
+ * Ordered cross-provider fallback chain when a model hits 429 / quota / transient failures.
  */
 export function getFallbackModels(primary: ResolvedModel): ResolvedModel[] {
-  const order: Exclude<ModelChoice, "auto">[] =
-    primary.provider === "gemini"
-      ? ["grok-pro", "gemini-flash", "grok-fast"]
-      : ["gemini-pro", "gemini-flash", "grok-fast"];
+  const order: InternalTarget[] = [
+    "anthropic-pro",
+    "openai-pro",
+    "gemini-pro",
+    "grok-pro",
+    "anthropic-fast",
+    "openai-fast",
+    "gemini-flash",
+    "grok-fast",
+  ];
+
+  // Prioritize distinct providers first before falling back to same-provider fast tier
+  const distinctFirst = [
+    ...order.filter((t) => !t.startsWith(primary.provider === "groq" ? "grok" : primary.provider)),
+    ...order.filter((t) => t.startsWith(primary.provider === "groq" ? "grok" : primary.provider)),
+  ];
 
   const results: ResolvedModel[] = [];
-  for (const choice of order) {
-    const candidate = instantiateChoice(choice);
+  for (const target of distinctFirst) {
+    const candidate = instantiateTarget(target);
     if (
       candidate &&
       candidate.modelId !== primary.modelId &&
