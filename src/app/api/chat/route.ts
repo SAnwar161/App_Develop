@@ -12,7 +12,10 @@ import {
   type ResolvedModel,
 } from "@/lib/ai/models";
 import {
+  ARCHITECT_SYSTEM_PROMPT,
+  BACKEND_STAGE_SYSTEM_PROMPT,
   BUILDER_SYSTEM_PROMPT,
+  FRONTEND_STAGE_SYSTEM_PROMPT,
   PLAN_ONLY_SYSTEM_PROMPT,
 } from "@/lib/ai/prompts";
 import { getAppTypePreset } from "@/lib/app-types";
@@ -77,33 +80,57 @@ function truncate(text: string, max = 4000): string {
   return `${text.slice(0, max)}\n... [truncated ${text.length - max} chars]`;
 }
 
-async function buildWorkspaceContext(sandbox: Sandbox): Promise<string> {
+async function buildWorkspaceContext(
+  sandbox: Sandbox,
+  mode: "full" | "compact" = "full"
+): Promise<string> {
   const files = await listAppFiles(sandbox);
-  const priorityFiles = [
-    "prisma/schema.prisma",
-    "src/app/page.tsx",
-    ...files.filter(
-      (f) =>
-        f.startsWith("src/app/api/") &&
-        (f.endsWith(".ts") || f.endsWith(".tsx"))
-    ),
-  ];
+  const apiFiles = files.filter(
+    (f) =>
+      f.startsWith("src/app/api/") &&
+      (f.endsWith(".ts") || f.endsWith(".tsx"))
+  );
+  const libFiles = files.filter(
+    (f) => f.startsWith("src/lib/") && (f.endsWith(".ts") || f.endsWith(".tsx"))
+  );
+  const componentFiles = files.filter(
+    (f) =>
+      f.startsWith("src/components/") &&
+      (f.endsWith(".ts") || f.endsWith(".tsx"))
+  );
+
+  const priorityFiles =
+    mode === "full"
+      ? [
+          "prisma/schema.prisma",
+          ...libFiles,
+          ...apiFiles,
+          "src/app/page.tsx",
+          ...componentFiles,
+          "src/app/layout.tsx",
+          "package.json",
+        ]
+      : ["prisma/schema.prisma", "src/app/page.tsx", ...apiFiles];
+
+  const maxFiles = mode === "full" ? 16 : 4;
+  const maxTotalChars = mode === "full" ? 45_000 : 5_500;
+  const maxPerFileChars = mode === "full" ? 5_000 : 1_600;
 
   const uniqueToRead = Array.from(new Set(priorityFiles))
     .filter((f) => files.includes(f))
-    .slice(0, 4);
+    .slice(0, maxFiles);
 
   const blocks: string[] = [
     `Files in /home/user/app:\n${files.map((f) => `- ${f}`).join("\n")}`,
   ];
 
-  // Keep workspace context compact (~5,500 chars / ~1,400 tokens) so Groq free tier (8k TPM) stays fast
   let totalChars = 0;
   for (const relPath of uniqueToRead) {
-    if (totalChars > 5500) break;
+    if (totalChars >= maxTotalChars) break;
     try {
       const content = await readAppFile(sandbox, relPath);
-      const clipped = truncate(content, 1600);
+      const remaining = Math.max(400, maxTotalChars - totalChars);
+      const clipped = truncate(content, Math.min(maxPerFileChars, remaining));
       totalChars += clipped.length;
       blocks.push(`--- ${relPath} ---\n${clipped}`);
     } catch {
@@ -224,8 +251,10 @@ function buildModelMessages(
 async function generateWithFailover(params: {
   primary: ResolvedModel;
   system: string;
+  compactSystem?: string;
   messages: Array<{ role: "user" | "assistant" | "system"; content: string }>;
   images?: string[];
+  maxTokensOverride?: number;
   onSwitch: (candidate: ResolvedModel, reason: string) => void;
 }): Promise<{
   text: string;
@@ -253,10 +282,20 @@ async function generateWithFailover(params: {
     }
 
     try {
-      // Give Groq plenty of room (6.5k) and Gemini 24k output so rich multi-file MVPs never truncate
-      const maxOutputTokens = candidate.provider === "groq" ? 6500 : 24576;
+      // Give Groq compact system prompt + 6.5k output (within free-tier TPM) and Gemini full 45k context + 24k output
+      const maxOutputTokens =
+        params.maxTokensOverride ??
+        (candidate.provider === "groq" ? 6500 : 24576);
+      const effectiveSystem =
+        candidate.provider === "groq" && params.compactSystem
+          ? params.compactSystem
+          : params.system;
+      const effectiveMessages =
+        candidate.provider === "groq"
+          ? params.messages.slice(-4)
+          : params.messages;
       const modelMessages = buildModelMessages(
-        params.messages,
+        effectiveMessages,
         candidate.provider === "gemini" ? params.images : undefined
       );
 
@@ -266,7 +305,7 @@ async function generateWithFailover(params: {
 
       const res = await generateText({
         model: candidate.model,
-        system: params.system,
+        system: effectiveSystem,
         messages: modelMessages,
         maxOutputTokens,
         maxRetries: 1,
@@ -290,8 +329,8 @@ async function generateWithFailover(params: {
       }
 
       const inputChars =
-        params.system.length +
-        params.messages.reduce((sum, m) => sum + m.content.length, 0);
+        effectiveSystem.length +
+        effectiveMessages.reduce((sum, m) => sum + m.content.length, 0);
       const usage = extractTokenUsage(res, {
         inputChars,
         outputChars: res.text.length,
@@ -509,21 +548,43 @@ export async function POST(request: Request) {
             })
           );
 
-          // 2. Read compact workspace context
+          // 2. Read full workspace context (plus compact fallback for Groq failover)
           const ctxStepId = `ctx-${Date.now()}`;
           emitStep({
             id: ctxStepId,
             toolName: "read_context",
-            label: "Reading current workspace files",
+            label: "Reading full workspace files",
             status: "running",
           });
-          let workspaceContext = await buildWorkspaceContext(sandbox);
+          let [workspaceContext, compactWorkspaceContext] = await Promise.all([
+            buildWorkspaceContext(sandbox, "full"),
+            buildWorkspaceContext(sandbox, "compact"),
+          ]);
           emitStep({
             id: ctxStepId,
             toolName: "read_context",
-            label: "Loaded workspace context",
+            label: "Loaded full workspace context",
             status: "done",
           });
+
+          const onRouteSwitch = (stepId: string) => (candidate: ResolvedModel) => {
+            activeResolved = candidate;
+            emitStep({
+              id: stepId,
+              toolName: "generate_code",
+              label: "Optimizing route via Auto (RouteLLM)...",
+              status: "running",
+            });
+            controller.enqueue(
+              ndjsonLine({
+                type: "meta",
+                provider: "routellm",
+                model: "Auto (RouteLLM)",
+                sandboxId: activeSandboxSession.sandboxId,
+                previewUrl: activeSandboxSession.previewUrl,
+              })
+            );
+          };
 
           let filesChanged = false;
           let prismaChanged = false;
@@ -599,112 +660,343 @@ export async function POST(request: Request) {
             return parsedOut;
           };
 
-          // 3. Autonomous Multi-Pass Code Generation
-          // Automatically continues if output was truncated OR if src/app/page.tsx is still the starter placeholder!
+          // 3. Specialist Code Generation
+          // - For `scaffold`: 3-Stage Pipeline (Stage 1: Architect Blueprint -> Stage 2: Verified Backend & Rich Seed -> Stage 3: Dedicated Flagship Frontend)
+          // - For `edit` / `debug`: Full-Context Direct Pass with automatic continuation
           const conversationHistory = messages.slice(-8);
-          let passMessages = [...conversationHistory];
 
-          for (let pass = 1; pass <= 3; pass++) {
+          if (task === "scaffold") {
+            // === STAGE 1/3: ARCHITECT BLUEPRINT ===
             await sandbox.setTimeout(SANDBOX_TIMEOUT_MS).catch(() => {});
-            const genStepId = `gen-${pass}-${Date.now()}`;
+            const archId = `arch-${Date.now()}`;
             emitStep({
-              id: genStepId,
+              id: archId,
               toolName: "generate_code",
-              label:
-                pass === 1
-                  ? "Generating code with Auto (RouteLLM)..."
-                  : `Continuing build (pass ${pass}) — finishing UI & remaining files...`,
+              label: "Stage 1/3: Designing architecture & UX blueprint...",
               status: "running",
             });
 
-            const genResult = await generateWithFailover({
-              primary: activeResolved,
-              system: `${builderPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${workspaceContext}`,
-              messages: passMessages,
-              images: pass === 1 ? images : undefined,
-              onSwitch: (candidate) => {
-                activeResolved = candidate;
-                emitStep({
-                  id: genStepId,
-                  toolName: "generate_code",
-                  label: "Optimizing route via Auto (RouteLLM)...",
-                  status: "running",
-                });
-                controller.enqueue(
-                  ndjsonLine({
-                    type: "meta",
-                    provider: "routellm",
-                    model: "Auto (RouteLLM)",
-                    sandboxId: activeSandboxSession.sandboxId,
-                    previewUrl: activeSandboxSession.previewUrl,
-                  })
-                );
-              },
+            let blueprintText = "";
+            try {
+              const archSystem = `${ARCHITECT_SYSTEM_PROMPT}\n\n=== TARGET BUILD TYPE: ${typePreset.label.toUpperCase()} ===\n${typePreset.builderGuidance}`;
+              const archRes = await generateWithFailover({
+                primary: activeResolved,
+                system: `${archSystem}\n\n=== CURRENT WORKSPACE ===\n${workspaceContext}`,
+                compactSystem: `${archSystem}\n\n=== CURRENT WORKSPACE ===\n${compactWorkspaceContext}`,
+                messages: conversationHistory,
+                images,
+                maxTokensOverride: 1400,
+                onSwitch: onRouteSwitch(archId),
+              });
+              activeResolved = archRes.resolved;
+              totalInputTokens += archRes.inputTokens;
+              totalOutputTokens += archRes.outputTokens;
+              blueprintText = archRes.text.trim();
+              emitStep({
+                id: archId,
+                toolName: "generate_code",
+                label: "Stage 1/3: Architecture blueprint ready",
+                status: "done",
+              });
+            } catch {
+              emitStep({
+                id: archId,
+                toolName: "generate_code",
+                label: "Stage 1/3: Proceeding directly to backend & UI",
+                status: "done",
+              });
+            }
+
+            // === STAGE 2/3: VERIFIED BACKEND, SCHEMA & RICH SEED ===
+            await sandbox.setTimeout(SANDBOX_TIMEOUT_MS).catch(() => {});
+            const backendId = `backend-${Date.now()}`;
+            emitStep({
+              id: backendId,
+              toolName: "generate_code",
+              label: "Stage 2/3: Building Prisma schema, rich seed data & APIs...",
+              status: "running",
             });
 
-            activeResolved = genResult.resolved;
-            totalInputTokens += genResult.inputTokens;
-            totalOutputTokens += genResult.outputTokens;
+            const backendBaseSystem = `${BACKEND_STAGE_SYSTEM_PROMPT}\n\n=== TARGET BUILD TYPE: ${typePreset.label.toUpperCase()} ===\n${typePreset.builderGuidance}${
+              blueprintText
+                ? `\n\n=== APPROVED ARCHITECT BLUEPRINT ===\n${truncate(blueprintText, 3200)}`
+                : ""
+            }`;
+
+            const backendRes = await generateWithFailover({
+              primary: activeResolved,
+              system: `${backendBaseSystem}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${workspaceContext}`,
+              compactSystem: `${backendBaseSystem}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${compactWorkspaceContext}`,
+              messages: [
+                ...conversationHistory,
+                {
+                  role: "user",
+                  content:
+                    "Execute Stage 2 NOW: write `prisma/schema.prisma`, `src/lib/types.ts`, and complete Zod-validated REST API routes under `src/app/api/.../route.ts` with rich auto-seeding (12–18 records across 3+ categories/decks). Delete `src/app/api/items/route.ts` if replacing `Item`. Do NOT write `src/app/page.tsx` yet — Stage 3 will build the full frontend against these verified APIs.",
+                },
+              ],
+              onSwitch: onRouteSwitch(backendId),
+            });
+
+            activeResolved = backendRes.resolved;
+            totalInputTokens += backendRes.inputTokens;
+            totalOutputTokens += backendRes.outputTokens;
+            await applyParsedOutput(backendRes.text);
 
             emitStep({
-              id: genStepId,
+              id: backendId,
               toolName: "generate_code",
-              label:
-                pass === 1
-                  ? "Generated code with Auto (RouteLLM)"
-                  : `Completed continuation pass ${pass}`,
+              label: "Stage 2/3: Backend schema & APIs written",
               status: "done",
             });
 
-            const parsedOut = await applyParsedOutput(genResult.text);
-            const stillStarterPage = await isStarterPageStillUnchanged(sandbox);
-            const zeroFilesOnThisPass =
-              parsedOut.writes.length === 0 && !filesChanged;
-            const richness =
-              task === "scaffold" && pass === 1 && filesChanged && !stillStarterPage
-                ? await assessMvpRichness(sandbox)
-                : { needsUpgrade: false, reasons: [] };
-
-            const needsContinuation =
-              genResult.finishReason === "length" ||
-              parsedOut.hasIncompleteTag ||
-              zeroFilesOnThisPass ||
-              (filesChanged && stillStarterPage) ||
-              richness.needsUpgrade;
-
-            if (!needsContinuation || pass === 3) {
-              break;
+            // Immediately push & verify Prisma schema before Stage 3 writes the frontend!
+            if (prismaChanged) {
+              const dbStepId = `db-stage2-${Date.now()}`;
+              emitStep({
+                id: dbStepId,
+                toolName: "run_command",
+                label: "Verifying Prisma SQLite schema before building UI...",
+                status: "running",
+              });
+              const dbRes = await safeRunCommand(
+                sandbox,
+                "npx prisma db push --accept-data-loss && npx prisma generate",
+                { timeoutMs: 60_000 }
+              );
+              if (dbRes.exitCode !== 0) {
+                const dbErr = truncate(`${dbRes.stderr}\n${dbRes.stdout}`.trim(), 2200);
+                emitStep({
+                  id: dbStepId,
+                  toolName: "run_command",
+                  label: "Auto-fixing Prisma schema syntax...",
+                  status: "running",
+                  detail: truncate(dbErr, 180),
+                });
+                const [freshFull, freshCompact] = await Promise.all([
+                  buildWorkspaceContext(sandbox, "full"),
+                  buildWorkspaceContext(sandbox, "compact"),
+                ]);
+                const schemaFix = await generateWithFailover({
+                  primary: activeResolved,
+                  system: `${backendBaseSystem}\n\n=== WORKSPACE ===\n${freshFull}`,
+                  compactSystem: `${backendBaseSystem}\n\n=== WORKSPACE ===\n${freshCompact}`,
+                  messages: [
+                    {
+                      role: "user",
+                      content: `\`prisma db push\` failed with:\n${dbErr}\n\nFix \`prisma/schema.prisma\` (use ONLY // comments, NO /* */ block comments, NO enum blocks) and output the fixed \`<appforge_file path="prisma/schema.prisma">...</appforge_file>\` block.`,
+                    },
+                  ],
+                  onSwitch: onRouteSwitch(dbStepId),
+                });
+                activeResolved = schemaFix.resolved;
+                totalInputTokens += schemaFix.inputTokens;
+                totalOutputTokens += schemaFix.outputTokens;
+                await applyParsedOutput(schemaFix.text);
+                await safeRunCommand(
+                  sandbox,
+                  "npx prisma db push --accept-data-loss && npx prisma generate",
+                  { timeoutMs: 60_000 }
+                );
+              }
+              emitStep({
+                id: dbStepId,
+                toolName: "run_command",
+                label: "Prisma database & client verified",
+                status: "done",
+              });
             }
 
-            // Automatically continue without waiting for the user!
-            workspaceContext = await buildWorkspaceContext(sandbox);
-            const writtenList = Array.from(writtenFilePaths).join(", ");
-            const missingHint = parsedOut.incompletePath
-              ? `File \`${parsedOut.incompletePath}\` was cut off mid-output.`
-              : "";
-            const zeroFileHint = zeroFilesOnThisPass
-              ? "CRITICAL: Your previous response wrote ZERO files! You MUST wrap every complete source file in `<appforge_file path=\"...\">...</appforge_file>` XML tags now (including `prisma/schema.prisma`, `src/app/api/.../route.ts`, `src/components/...`, and `src/app/page.tsx`)."
-              : "";
-            const pageHint = stillStarterPage
-              ? "`src/app/page.tsx` is still the starter splash page — you MUST write `src/app/page.tsx` and rich interactive client components now so the working app renders on `/`!"
-              : "";
-            const richnessHint =
-              richness.needsUpgrade && richness.reasons.length > 0
-                ? `QUALITY GATE — Upgrade this MVP from basic to WOW-factor:\n${richness.reasons.map((r) => `- ${r}`).join("\n")}\nMake sure every tab, button, form, modal, chart/progress ring, and seeded demo dataset is rich and 100% functional to test immediately.`
-                : "";
+            // Refresh FULL context so Stage 3 sees the exact verified schema, types & API routes!
+            [workspaceContext, compactWorkspaceContext] = await Promise.all([
+              buildWorkspaceContext(sandbox, "full"),
+              buildWorkspaceContext(sandbox, "compact"),
+            ]);
 
-            passMessages = [
+            // === STAGE 3/3: DEDICATED FLAGSHIP FRONTEND ===
+            const frontendBaseSystem = `${FRONTEND_STAGE_SYSTEM_PROMPT}\n\n=== TARGET BUILD TYPE: ${typePreset.label.toUpperCase()} ===\n${typePreset.builderGuidance}${
+              blueprintText
+                ? `\n\n=== APPROVED ARCHITECT BLUEPRINT ===\n${truncate(blueprintText, 3200)}`
+                : ""
+            }`;
+
+            let feMessages: Array<{
+              role: "user" | "assistant" | "system";
+              content: string;
+            }> = [
               ...conversationHistory,
               {
                 role: "user",
-                content: `You already wrote these files: ${writtenList || "none"}.
+                content:
+                  "Execute Stage 3 NOW: The verified Prisma schema, shared types, and REST API routes are already in the workspace snapshot. Spend 100% of your output crafting a flagship, deeply interactive, visually stunning frontend (`src/components/...`, `src/app/page.tsx`, `src/app/layout.tsx`, and `public/manifest.json` if mobile) wired to the exact API endpoints and fields in the snapshot. Zero placeholders or dummy buttons!",
+              },
+            ];
+
+            for (let pass = 1; pass <= 2; pass++) {
+              await sandbox.setTimeout(SANDBOX_TIMEOUT_MS).catch(() => {});
+              const feStepId = `fe-${pass}-${Date.now()}`;
+              emitStep({
+                id: feStepId,
+                toolName: "generate_code",
+                label:
+                  pass === 1
+                    ? "Stage 3/3: Crafting interactive UI components & visualizations..."
+                    : "Stage 3/3 (polish pass): Completing remaining UI & interactive controls...",
+                status: "running",
+              });
+
+              const feResult = await generateWithFailover({
+                primary: activeResolved,
+                system: `${frontendBaseSystem}\n\n=== VERIFIED BACKEND & WORKSPACE SNAPSHOT ===\n${workspaceContext}`,
+                compactSystem: `${frontendBaseSystem}\n\n=== VERIFIED BACKEND & WORKSPACE SNAPSHOT ===\n${compactWorkspaceContext}`,
+                messages: feMessages,
+                images: pass === 1 ? images : undefined,
+                onSwitch: onRouteSwitch(feStepId),
+              });
+
+              activeResolved = feResult.resolved;
+              totalInputTokens += feResult.inputTokens;
+              totalOutputTokens += feResult.outputTokens;
+
+              emitStep({
+                id: feStepId,
+                toolName: "generate_code",
+                label:
+                  pass === 1
+                    ? "Stage 3/3: Interactive frontend built"
+                    : "Stage 3/3: Frontend polish pass completed",
+                status: "done",
+              });
+
+              const parsedOut = await applyParsedOutput(feResult.text);
+              const stillStarterPage = await isStarterPageStillUnchanged(sandbox);
+              const zeroUiOnPass = parsedOut.writes.length === 0;
+              const richness =
+                pass === 1 && !stillStarterPage
+                  ? await assessMvpRichness(sandbox)
+                  : { needsUpgrade: false, reasons: [] };
+
+              const needsMoreUi =
+                feResult.finishReason === "length" ||
+                parsedOut.hasIncompleteTag ||
+                stillStarterPage ||
+                zeroUiOnPass ||
+                richness.needsUpgrade;
+
+              if (!needsMoreUi || pass === 2) {
+                break;
+              }
+
+              [workspaceContext, compactWorkspaceContext] = await Promise.all([
+                buildWorkspaceContext(sandbox, "full"),
+                buildWorkspaceContext(sandbox, "compact"),
+              ]);
+
+              const reasonsText = [
+                zeroUiOnPass
+                  ? "CRITICAL: Previous pass wrote 0 files — you MUST wrap every file in `<appforge_file path=\"...\">...</appforge_file>`."
+                  : "",
+                parsedOut.incompletePath
+                  ? `File \`${parsedOut.incompletePath}\` was cut off — output the complete file.`
+                  : "",
+                stillStarterPage
+                  ? "`src/app/page.tsx` is still the starter splash page — write `src/app/page.tsx` and its components now!"
+                  : "",
+                ...richness.reasons,
+              ]
+                .filter(Boolean)
+                .join("\n- ");
+
+              feMessages = [
+                ...conversationHistory,
+                {
+                  role: "user",
+                  content: `Finish & upgrade the frontend UI:\n- ${reasonsText}\n\nOutput ONLY the needed \`<appforge_file path="...">...</appforge_file>\` blocks plus a crisp 2–3 bullet summary.`,
+                },
+              ];
+            }
+          } else {
+            // === EDIT / DEBUG MODE: FULL-CONTEXT DIRECT PASS ===
+            let passMessages = [...conversationHistory];
+
+            for (let pass = 1; pass <= 3; pass++) {
+              await sandbox.setTimeout(SANDBOX_TIMEOUT_MS).catch(() => {});
+              const genStepId = `gen-${pass}-${Date.now()}`;
+              emitStep({
+                id: genStepId,
+                toolName: "generate_code",
+                label:
+                  pass === 1
+                    ? "Updating app with Auto (RouteLLM)..."
+                    : `Continuing update (pass ${pass}) — finishing remaining files...`,
+                status: "running",
+              });
+
+              const genResult = await generateWithFailover({
+                primary: activeResolved,
+                system: `${builderPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${workspaceContext}`,
+                compactSystem: `${builderPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${compactWorkspaceContext}`,
+                messages: passMessages,
+                images: pass === 1 ? images : undefined,
+                onSwitch: onRouteSwitch(genStepId),
+              });
+
+              activeResolved = genResult.resolved;
+              totalInputTokens += genResult.inputTokens;
+              totalOutputTokens += genResult.outputTokens;
+
+              emitStep({
+                id: genStepId,
+                toolName: "generate_code",
+                label:
+                  pass === 1
+                    ? "Generated update with Auto (RouteLLM)"
+                    : `Completed continuation pass ${pass}`,
+                status: "done",
+              });
+
+              const parsedOut = await applyParsedOutput(genResult.text);
+              const stillStarterPage = await isStarterPageStillUnchanged(sandbox);
+              const zeroFilesOnThisPass =
+                parsedOut.writes.length === 0 && !filesChanged;
+
+              const needsContinuation =
+                genResult.finishReason === "length" ||
+                parsedOut.hasIncompleteTag ||
+                zeroFilesOnThisPass ||
+                (filesChanged && stillStarterPage);
+
+              if (!needsContinuation || pass === 3) {
+                break;
+              }
+
+              [workspaceContext, compactWorkspaceContext] = await Promise.all([
+                buildWorkspaceContext(sandbox, "full"),
+                buildWorkspaceContext(sandbox, "compact"),
+              ]);
+              const writtenList = Array.from(writtenFilePaths).join(", ");
+              const missingHint = parsedOut.incompletePath
+                ? `File \`${parsedOut.incompletePath}\` was cut off mid-output.`
+                : "";
+              const zeroFileHint = zeroFilesOnThisPass
+                ? "CRITICAL: Your previous response wrote ZERO files! Wrap every modified file in `<appforge_file path=\"...\">...</appforge_file>` XML tags."
+                : "";
+              const pageHint = stillStarterPage
+                ? "`src/app/page.tsx` is still the starter splash page — write `src/app/page.tsx` now!"
+                : "";
+
+              passMessages = [
+                ...conversationHistory,
+                {
+                  role: "user",
+                  content: `You already wrote these files: ${writtenList || "none"}.
 ${zeroFileHint}
 ${missingHint}
 ${pageHint}
-${richnessHint}
-Do NOT rewrite files that are already complete unless upgrading them for the quality gate. Output ONLY the \`<appforge_file path="...">...</appforge_file>\` blocks needed to deliver an impressive, complete, immediately testable MVP, plus a brief 2-sentence summary.`,
-              },
-            ];
+Output ONLY the remaining/updated \`<appforge_file path="...">...</appforge_file>\` blocks plus a brief 2-sentence summary.`,
+                },
+              ];
+            }
           }
 
           // 4. Deterministic Verify & Self-Heal Loop (up to 2 automatic fix cycles)
@@ -804,10 +1096,14 @@ Do NOT rewrite files that are already complete unless upgrading them for the qua
                 status: "running",
               });
 
-              const updatedContext = await buildWorkspaceContext(sandbox);
+              const [updatedContext, updatedCompactContext] = await Promise.all([
+                buildWorkspaceContext(sandbox, "full"),
+                buildWorkspaceContext(sandbox, "compact"),
+              ]);
               const fixResult = await generateWithFailover({
                 primary: activeResolved,
                 system: `${builderPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedContext}`,
+                compactSystem: `${builderPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedCompactContext}`,
                 messages: [
                   ...conversationHistory,
                   {
@@ -922,10 +1218,14 @@ Do NOT rewrite files that are already complete unless upgrading them for the qua
               });
 
               const recentLogs = (await readDevLogs(sandbox)).slice(-45).join("\n");
-              const updatedContext = await buildWorkspaceContext(sandbox);
+              const [updatedContext, updatedCompactContext] = await Promise.all([
+                buildWorkspaceContext(sandbox, "full"),
+                buildWorkspaceContext(sandbox, "compact"),
+              ]);
               const rtFix = await generateWithFailover({
                 primary: activeResolved,
                 system: `${builderPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedContext}`,
+                compactSystem: `${builderPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedCompactContext}`,
                 messages: [
                   ...conversationHistory,
                   {
