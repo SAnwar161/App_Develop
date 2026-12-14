@@ -5,50 +5,44 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
-  ArrowLeft,
   Bug,
   Check,
   CheckCircle2,
-  ChevronDown,
-  Cloud,
   Code2,
   Cpu,
   Database,
-  Download,
   ExternalLink,
   Eye,
-  FileCode2,
   GitBranch,
-  Globe,
-  History,
   ImagePlus,
   KeyRound,
   Loader2,
-  Lock,
   Monitor,
-  Package,
   RefreshCw,
   Rocket,
-  RotateCcw,
-  Save,
   Send,
   Server,
   Smartphone,
   Sparkles,
   Tablet,
   Terminal,
-  Trash2,
   Wrench,
   X,
 } from "lucide-react";
 import { getAppTypePreset, type AppBuildType } from "@/lib/app-types";
 import { compressImageFile } from "@/lib/image-utils";
 import { STARTER_WORKSPACE_FILES } from "@/lib/starter-files";
+import { CodeEditorPanel } from "@/components/workspace/CodeEditorPanel";
+import { DatabasePanel } from "@/components/workspace/DatabasePanel";
 import { EnvVarsModal } from "@/components/workspace/EnvVarsModal";
 import { ExpoExportModal } from "@/components/workspace/ExpoExportModal";
+import { FOLLOW_UP_CHIPS_BY_TYPE } from "@/components/workspace/follow-up-chips";
 import { GitHubPushModal } from "@/components/workspace/GitHubPushModal";
 import { GuidedNextStepBar } from "@/components/workspace/GuidedNextStepBar";
+import { LogsPanel } from "@/components/workspace/LogsPanel";
+import { ProGateModal } from "@/components/workspace/ProGateModal";
 import { QrPreviewPopover } from "@/components/workspace/QrPreviewPopover";
+import { WorkspaceTopBar } from "@/components/workspace/WorkspaceTopBar";
 import type {
   AgentToolStep,
   ChatMessage,
@@ -89,166 +83,6 @@ interface CapturedRuntimeError {
   source?: "server" | "client";
 }
 
-const FOLLOW_UP_CHIPS_BY_TYPE: Record<
-  AppBuildType,
-  Array<{ label: string; prompt: string }>
-> = {
-  "web-app": [
-    {
-      label: "+ User Login",
-      prompt:
-        "Add working email/password sign-up, sign-in, and sign-out using the built-in src/lib/auth.ts cookie auth helper, with a Demo Account 1-click fill button.",
-    },
-    {
-      label: "+ CSV Export",
-      prompt:
-        "Add a 1-click Export CSV button on the main view that downloads all current records cleanly.",
-    },
-    {
-      label: "+ Analytics Charts",
-      prompt:
-        "Add an interactive Recharts analytics panel showing trends, category breakdowns, and summary KPIs.",
-    },
-    {
-      label: "+ Dark/Light Toggle",
-      prompt:
-        "Add a crisp dark/light theme toggle in the header persisted in localStorage with clean contrast in both modes.",
-    },
-  ],
-  "mobile-app": [
-    {
-      label: "+ Smooth Bottom Sheet",
-      prompt:
-        "Upgrade the create/edit forms into animated mobile bottom sheets with haptic-style button feedback and swipe-friendly spacing.",
-    },
-    {
-      label: "+ Offline-Feel Toast & Undo",
-      prompt:
-        "Add instant optimistic updates with undoable snackbar toasts whenever the user completes or deletes an item.",
-    },
-    {
-      label: "+ Streaks & Progress Ring",
-      prompt:
-        "Add a prominent animated SVG daily progress ring, streak counter, and weekly activity heatmap on the home tab.",
-    },
-    {
-      label: "+ Profile & Settings Tab",
-      prompt:
-        "Add a complete Profile & Settings bottom tab with goal customization, dark/light toggle, and demo account login.",
-    },
-  ],
-  "ai-agent": [
-    {
-      label: "+ Prompt Templates",
-      prompt:
-        "Add 4 clickable starter prompt presets and a persona selector so users can test the AI agent in 1 click.",
-    },
-    {
-      label: "+ Save & History Sidebar",
-      prompt:
-        "Persist every AI agent run and conversation thread in Prisma SQLite with a searchable history sidebar and delete button.",
-    },
-    {
-      label: "+ Copy & Export Markdown",
-      prompt:
-        "Add 1-click Copy Response and Download Markdown Report buttons to every AI agent output.",
-    },
-    {
-      label: "+ Structured Tool Cards",
-      prompt:
-        "Render AI outputs as rich structured cards with confidence badges, action checklists, and expandable details.",
-    },
-  ],
-  "saas-app": [
-    {
-      label: "+ Team Auth & Roles",
-      prompt:
-        "Add email/password authentication using src/lib/auth.ts with a Demo Login button, workspace switcher, and member role badges.",
-    },
-    {
-      label: "+ Billing & Plan Page",
-      prompt:
-        "Add a sleek Billing & Usage tab with monthly/annual pricing toggle, feature comparison, and usage meter.",
-    },
-    {
-      label: "+ CSV Import / Export",
-      prompt:
-        "Add 1-click Export CSV and quick search + multi-filter toolbar to the primary workspace table.",
-    },
-    {
-      label: "+ Revenue & KPI Charts",
-      prompt:
-        "Add an executive Recharts dashboard view with MRR/activity area charts, conversion funnels, and KPI delta pills.",
-    },
-  ],
-  dashboard: [
-    {
-      label: "+ Date Range Filter",
-      prompt:
-        "Add an interactive date range selector (7D / 30D / 90D / All) that dynamically recalculates all KPI cards and charts.",
-    },
-    {
-      label: "+ Export CSV Report",
-      prompt:
-        "Add a 1-click Export CSV report button and printable summary view in the top toolbar.",
-    },
-    {
-      label: "+ Drill-Down Drawer",
-      prompt:
-        "Clicking any table row or chart item should open a slide-over detail drawer with edit and status controls.",
-    },
-    {
-      label: "+ Live Goal Targets",
-      prompt:
-        "Add editable target goals with visual progress bars and automated alert badges when metrics fall behind target.",
-    },
-  ],
-  "landing-page": [
-    {
-      label: "+ Interactive ROI Calculator",
-      prompt:
-        "Add an interactive pricing or ROI calculator widget with live sliders so visitors can estimate their value.",
-    },
-    {
-      label: "+ Waitlist & Lead Capture",
-      prompt:
-        "Wire the CTA and waitlist forms to a real Prisma SQLite API route with instant confirmation toast and live signup counter.",
-    },
-    {
-      label: "+ Testimonials & FAQ",
-      prompt:
-        "Add a customer testimonials carousel with avatars and an animated expandable FAQ accordion section.",
-    },
-    {
-      label: "+ Pricing Toggle",
-      prompt:
-        "Add a 3-tier pricing section with Monthly / Annual (Save 20%) toggle and highlighted recommended tier.",
-    },
-  ],
-  "game-2d-3d": [
-    {
-      label: "+ Sound Effects (WebAudio)",
-      prompt:
-        "Add synthesized Web Audio API sound effects (jump/hit/score/game-over) with a Mute/Unmute toggle button (zero external audio files needed).",
-    },
-    {
-      label: "+ High Score Leaderboard",
-      prompt:
-        "Persist top 10 player high scores in Prisma SQLite via /api/scores and display a sleek leaderboard modal on Game Over.",
-    },
-    {
-      label: "+ Power-Ups & Combos",
-      prompt:
-        "Add collectible power-ups, combo score multipliers, particle burst effects, and progressive difficulty levels.",
-    },
-    {
-      label: "+ Mobile Touch Controls",
-      prompt:
-        "Add responsive on-screen touch / swipe controls so the game plays smoothly on phones and tablets as well as desktop.",
-    },
-  ],
-};
-
 export function WorkspaceIDE({
   projectId,
   initialName,
@@ -269,7 +103,6 @@ export function WorkspaceIDE({
   const router = useRouter();
   const appTypePreset = getAppTypePreset(initialAppType);
   const [projectName, setProjectName] = useState(initialName);
-  const [showDeleteMenu, setShowDeleteMenu] = useState(false);
   const [deletingProject, setDeletingProject] = useState(false);
   const modelChoice: ModelChoice = "auto";
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
@@ -302,7 +135,6 @@ export function WorkspaceIDE({
 
   // Phase 3: Snapshots, Git History & Live Code Editor
   const [history, setHistory] = useState<GitCheckpoint[]>([]);
-  const [showHistoryMenu, setShowHistoryMenu] = useState(false);
   const [undoLoading, setUndoLoading] = useState(false);
   const [snapshotSaving, setSnapshotSaving] = useState(false);
   const [lastSnapshotSaved, setLastSnapshotSaved] = useState(
@@ -316,8 +148,6 @@ export function WorkspaceIDE({
   const [proGateFeature, setProGateFeature] = useState<string | null>(null);
 
   // Phase 4: 1-Vercel-Project-per-User deployment state
-  const [showShipMenu, setShowShipMenu] = useState(false);
-  const shipMenuRef = useRef<HTMLDivElement>(null);
   const [showDeployMenu, setShowDeployMenu] = useState(false);
   const [deploying, setDeploying] = useState(false);
   const [unpublishing, setUnpublishing] = useState(false);
@@ -391,17 +221,6 @@ export function WorkspaceIDE({
     setToast(text);
     setTimeout(() => setToast(null), 3500);
   }, []);
-
-  useEffect(() => {
-    if (!showShipMenu) return;
-    function handleOutside(e: MouseEvent) {
-      if (shipMenuRef.current && !shipMenuRef.current.contains(e.target as Node)) {
-        setShowShipMenu(false);
-      }
-    }
-    document.addEventListener("mousedown", handleOutside);
-    return () => document.removeEventListener("mousedown", handleOutside);
-  }, [showShipMenu]);
 
   const handleEnvSynced = useCallback(
     ({ count, restartedServer }: { count: number; restartedServer: boolean }) => {
@@ -888,7 +707,6 @@ export function WorkspaceIDE({
   async function handleUndo(commitHash?: string) {
     if (!sandboxId || undoLoading) return;
     setUndoLoading(true);
-    setShowHistoryMenu(false);
     appendLog(
       commitHash
         ? `Rolling back sandbox to commit ${commitHash}...`
@@ -1100,7 +918,6 @@ export function WorkspaceIDE({
       appendLog(`Delete error: ${msg}`);
       showToast(msg);
       setDeletingProject(false);
-      setShowDeleteMenu(false);
     }
   }
 
@@ -1487,511 +1304,42 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-canvas">
       {/* Workspace Top Bar */}
-      <header className="relative z-20 flex h-13 shrink-0 items-center justify-between border-b border-border bg-panel px-4 py-2">
-        <div className="flex items-center gap-3">
-          <Link
-            href="/dashboard"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface text-slate-300 hover:text-white"
-            title="Back to Projects"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </Link>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-sm font-semibold text-white">{projectName}</h1>
-              <span className="rounded-full border border-indigo-500/30 bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-indigo-200">
-                {appTypePreset.label}
-              </span>
-            </div>
-            <p className="flex items-center gap-1.5 text-[11px] text-slate-400">
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  sandboxState === "ready"
-                    ? "bg-emerald-400"
-                    : sandboxState === "booting"
-                    ? "animate-pulse bg-amber-400"
-                    : sandboxState === "error"
-                    ? "bg-rose-400"
-                    : "bg-slate-500"
-                }`}
-              />
-              {sandboxState === "ready"
-                ? "E2B Sandbox Live"
-                : sandboxState === "booting"
-                ? "Booting E2B Sandbox..."
-                : sandboxState === "error"
-                ? "Sandbox Error"
-                : "Next.js + Tailwind + Prisma"}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {/* Undo + Version History */}
-          <div className="relative flex items-center">
-            <button
-              type="button"
-              disabled={!sandboxId || undoLoading || history.length < 2}
-              onClick={() => handleUndo()}
-              className="inline-flex items-center gap-1.5 rounded-l-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-slate-300 transition hover:text-white disabled:opacity-50"
-              title="Undo last AI or manual edit"
-            >
-              {undoLoading ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <RotateCcw className="h-3.5 w-3.5" />
-              )}
-              <span className="hidden sm:inline">Undo</span>
-            </button>
-            <button
-              type="button"
-              disabled={!sandboxId || history.length === 0}
-              onClick={() => {
-                setShowShipMenu(false);
-                setShowDeployMenu(false);
-                setShowDeleteMenu(false);
-                setShowHistoryMenu((v) => !v);
-              }}
-              className="inline-flex items-center rounded-r-lg border border-l-0 border-border bg-surface px-2 py-1.5 text-xs text-slate-300 transition hover:text-white disabled:opacity-50"
-              title="View Git version checkpoints"
-            >
-              <History className="h-3.5 w-3.5" />
-            </button>
-
-            {showHistoryMenu && (
-              <div className="absolute right-0 top-10 z-50 w-72 rounded-xl border border-border bg-panel p-2 shadow-2xl">
-                <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold text-slate-300">
-                  <span>Git Checkpoints ({history.length})</span>
-                  <button
-                    type="button"
-                    onClick={() => setShowHistoryMenu(false)}
-                    className="text-slate-500 hover:text-white"
-                  >
-                    ✕
-                  </button>
-                </div>
-                <div className="mt-1 max-h-60 space-y-1 overflow-y-auto">
-                  {history.map((item, idx) => (
-                    <button
-                      key={item.hash}
-                      type="button"
-                      disabled={idx === 0 || undoLoading}
-                      onClick={() => handleUndo(item.hash)}
-                      className={`flex w-full items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition ${
-                        idx === 0
-                          ? "bg-accent-soft text-indigo-200"
-                          : "text-slate-300 hover:bg-surface hover:text-white"
-                      }`}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate font-medium">{item.message}</p>
-                        <p className="text-[10px] text-slate-500">
-                          {item.hash} • {item.relativeTime}
-                        </p>
-                      </div>
-                      <span className="shrink-0 text-[10px] text-indigo-400">
-                        {idx === 0 ? "Current" : "Restore"}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Unified Export, Secrets & App Tools Menu */}
-          <div className="relative" ref={shipMenuRef}>
-            <button
-              type="button"
-              onClick={() => {
-                setShowHistoryMenu(false);
-                setShowDeployMenu(false);
-                setShowDeleteMenu(false);
-                setShowShipMenu((v) => !v);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-500 hover:text-white"
-              title="Snapshots, Secrets, ZIP, GitHub, Expo Mobile & App Settings"
-            >
-              {exportingZip || snapshotSaving ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-400" />
-              ) : (
-                <Package className="h-3.5 w-3.5 text-indigo-400" />
-              )}
-              <span>Export &amp; Ship</span>
-              {envVarCount > 0 && (
-                <span className="rounded-full bg-indigo-500/25 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-indigo-200">
-                  {envVarCount}
-                </span>
-              )}
-              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-            </button>
-
-            {showShipMenu && (
-              <div className="absolute right-0 top-10 z-50 w-72 rounded-xl border border-border bg-panel p-1.5 shadow-2xl">
-                <p className="px-2.5 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                  Workspace &amp; Config
-                </p>
-
-                <button
-                  type="button"
-                  disabled={!sandboxId || snapshotSaving}
-                  onClick={() => {
-                    setShowShipMenu(false);
-                    void handleManualSnapshot();
-                  }}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-200 transition hover:bg-surface disabled:opacity-50"
-                >
-                  <span className="flex items-center gap-2">
-                    <Cloud
-                      className={`h-3.5 w-3.5 ${
-                        lastSnapshotSaved ? "text-emerald-400" : "text-slate-400"
-                      }`}
-                    />
-                    <span>
-                      <span className="block font-medium">
-                        {lastSnapshotSaved ? "Snapshot Saved" : "Save Cloud Snapshot"}
-                      </span>
-                      <span className="block text-[10px] text-slate-400">
-                        Back up code, SQLite DB &amp; Git history
-                      </span>
-                    </span>
-                  </span>
-                  {lastSnapshotSaved && (
-                    <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowShipMenu(false);
-                    setShowEnvModal(true);
-                  }}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-200 transition hover:bg-surface"
-                >
-                  <span className="flex items-center gap-2">
-                    <KeyRound className="h-3.5 w-3.5 text-amber-400" />
-                    <span>
-                      <span className="block font-medium">Secrets &amp; API Keys</span>
-                      <span className="block text-[10px] text-slate-400">
-                        Synced to sandbox .env &amp; Vercel
-                      </span>
-                    </span>
-                  </span>
-                  {envVarCount > 0 && (
-                    <span className="rounded-full bg-indigo-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-200">
-                      {envVarCount}
-                    </span>
-                  )}
-                </button>
-
-                <div className="my-1.5 border-t border-border/70" />
-                <p className="px-2.5 pb-1 pt-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                  Export Code &amp; Mobile
-                </p>
-
-                <button
-                  type="button"
-                  disabled={!sandboxId || exportingZip}
-                  onClick={() => {
-                    setShowShipMenu(false);
-                    if (!canExportCode) {
-                      setProGateFeature("Export Source Code (ZIP)");
-                      return;
-                    }
-                    void handleExportZip();
-                  }}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-200 transition hover:bg-surface disabled:opacity-50"
-                >
-                  <span className="flex items-center gap-2">
-                    {!canExportCode ? (
-                      <Lock className="h-3.5 w-3.5 text-amber-400" />
-                    ) : (
-                      <Download className="h-3.5 w-3.5 text-indigo-400" />
-                    )}
-                    <span>
-                      <span className="block font-medium">Download Source ZIP</span>
-                      <span className="block text-[10px] text-slate-400">
-                        Full Next.js + Prisma codebase
-                      </span>
-                    </span>
-                  </span>
-                  {!canExportCode && (
-                    <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-amber-300">
-                      PRO
-                    </span>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  disabled={!sandboxId}
-                  onClick={() => {
-                    setShowShipMenu(false);
-                    if (!canExportCode) {
-                      setProGateFeature("1-Click Push to GitHub");
-                      return;
-                    }
-                    setShowGitHubModal(true);
-                  }}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-200 transition hover:bg-surface disabled:opacity-50"
-                >
-                  <span className="flex items-center gap-2">
-                    {!canExportCode ? (
-                      <Lock className="h-3.5 w-3.5 text-amber-400" />
-                    ) : (
-                      <GitBranch className="h-3.5 w-3.5 text-sky-400" />
-                    )}
-                    <span>
-                      <span className="block font-medium">Push to GitHub</span>
-                      <span className="block text-[10px] text-slate-400">
-                        Create or sync a GitHub repo
-                      </span>
-                    </span>
-                  </span>
-                  {!canExportCode && (
-                    <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-amber-300">
-                      PRO
-                    </span>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowShipMenu(false);
-                    if (!canExportCode) {
-                      setProGateFeature("Expo Play Store & iOS App Store Export");
-                      return;
-                    }
-                    setShowExpoModal(true);
-                  }}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-200 transition hover:bg-surface"
-                >
-                  <span className="flex items-center gap-2">
-                    {!canExportCode ? (
-                      <Lock className="h-3.5 w-3.5 text-amber-400" />
-                    ) : (
-                      <Smartphone className="h-3.5 w-3.5 text-emerald-400" />
-                    )}
-                    <span>
-                      <span className="block font-medium">Expo Play Store &amp; iOS</span>
-                      <span className="block text-[10px] text-slate-400">
-                        EAS Build package for mobile stores
-                      </span>
-                    </span>
-                  </span>
-                  {!canExportCode && (
-                    <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-amber-300">
-                      PRO
-                    </span>
-                  )}
-                </button>
-
-                <div className="my-1.5 border-t border-border/70" />
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowShipMenu(false);
-                    setShowDeleteMenu(true);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-rose-300 transition hover:bg-rose-500/10 hover:text-rose-200"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>Delete App...</span>
-                </button>
-              </div>
-            )}
-
-            {showDeleteMenu && (
-              <div className="absolute right-0 top-10 z-50 w-72 rounded-xl border border-rose-500/30 bg-panel p-3.5 shadow-2xl">
-                <p className="text-xs font-semibold text-white">
-                  Delete &ldquo;{projectName}&rdquo;?
-                </p>
-                <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
-                  Permanently removes this app, stops its E2B sandbox, deletes
-                  its cloud snapshot, and unpublishes its Vercel deployment
-                  (without affecting your other apps).
-                </p>
-                <div className="mt-3 flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    disabled={deletingProject}
-                    onClick={() => setShowDeleteMenu(false)}
-                    className="rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-slate-300 hover:text-white disabled:opacity-50"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    disabled={deletingProject}
-                    onClick={handleDeleteProject}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
-                  >
-                    {deletingProject ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Trash2 className="h-3.5 w-3.5" />
-                    )}
-                    {deletingProject ? "Deleting..." : "Delete App"}
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Phase 4: 1-Vercel-Project-per-User Deploy */}
-          <div className="relative">
-            <button
-              type="button"
-              disabled={!sandboxId}
-              onClick={() => {
-                setShowHistoryMenu(false);
-                setShowShipMenu(false);
-                setShowDeleteMenu(false);
-                setShowDeployMenu((v) => !v);
-              }}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition disabled:opacity-50 ${
-                deployReadyState === "READY"
-                  ? "bg-emerald-600 hover:bg-emerald-500"
-                  : "bg-accent hover:bg-accent-hover"
-              }`}
-            >
-              {deploying ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : deployReadyState === "READY" ? (
-                <Globe className="h-3.5 w-3.5" />
-              ) : (
-                <Rocket className="h-3.5 w-3.5" />
-              )}
-              {deploying
-                ? deployReadyState || "Deploying..."
-                : deployReadyState === "READY"
-                ? "Deployed"
-                : "Deploy to Vercel"}
-            </button>
-
-            {showDeployMenu && (
-              <div className="absolute right-0 top-10 z-50 w-80 rounded-xl border border-border bg-panel p-3.5 shadow-2xl">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-white">
-                    Vercel Deployment
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowDeployMenu(false)}
-                    className="text-xs text-slate-500 hover:text-white"
-                  >
-                    ✕
-                  </button>
-                </div>
-
-                <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
-                  Deploys as an independent app under your single user project
-                  {vercelProjectName ? (
-                    <>
-                      :{" "}
-                      <code className="rounded bg-surface px-1 py-0.5 text-indigo-300">
-                        {vercelProjectName}
-                      </code>
-                    </>
-                  ) : (
-                    " (1 Vercel Project per User ID)."
-                  )}
-                </p>
-
-                {deployUrl && (
-                  <div className="mt-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs">
-                    <div className="flex items-center justify-between text-[10px] uppercase tracking-wide text-emerald-300">
-                      <span>Status: {deployReadyState || "READY"}</span>
-                      {deployInspectorUrl && (
-                        <a
-                          href={deployInspectorUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="underline hover:text-white"
-                        >
-                          Build Logs
-                        </a>
-                      )}
-                    </div>
-                    <a
-                      href={deployUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="mt-1.5 flex items-center justify-between gap-2 font-mono text-[11px] text-white hover:text-emerald-200"
-                    >
-                      <span className="truncate">{deployUrl}</span>
-                      <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                    </a>
-                  </div>
-                )}
-
-                <div className="mt-3">
-                  <label className="mb-1 block text-[10px] font-medium uppercase tracking-wide text-slate-400">
-                    Production Postgres URL (optional)
-                  </label>
-                  <input
-                    type="password"
-                    value={prodDatabaseUrl}
-                    onChange={(e) => setProdDatabaseUrl(e.target.value)}
-                    placeholder="postgresql://user:pass@host/db"
-                    className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 font-mono text-[11px] text-slate-200 placeholder:text-slate-500 focus:border-accent focus:outline-none"
-                  />
-                  <p className="mt-1 text-[10px] text-slate-500">
-                    Paste a Neon/Supabase Postgres URI to auto-switch Prisma from
-                    SQLite to persistent PostgreSQL on deploy.
-                  </p>
-                </div>
-
-                {deployError && (
-                  <div className="mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-[11px] text-rose-300">
-                    {deployError}
-                  </div>
-                )}
-
-                <div className="mt-3 flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={deploying || !sandboxId}
-                    onClick={handleDeployToVercel}
-                    className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent py-2 text-xs font-semibold text-white transition hover:bg-accent-hover disabled:opacity-50"
-                  >
-                    {deploying ? (
-                      <>
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        {deployReadyState || "Deploying..."}
-                      </>
-                    ) : (
-                      <>
-                        <Rocket className="h-3.5 w-3.5" />
-                        {deployUrl ? "Redeploy App" : "Deploy Now"}
-                      </>
-                    )}
-                  </button>
-
-                  {deploymentId && (
-                    <button
-                      type="button"
-                      disabled={unpublishing || deploying}
-                      onClick={handleUnpublishDeployment}
-                      className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 text-xs text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
-                      title="Delete only this app deployment"
-                    >
-                      {unpublishing ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Trash2 className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      </header>
+      <WorkspaceTopBar
+        projectName={projectName}
+        appTypeLabel={appTypePreset.label}
+        sandboxState={sandboxState}
+        sandboxId={sandboxId}
+        history={history}
+        undoLoading={undoLoading}
+        snapshotSaving={snapshotSaving}
+        lastSnapshotSaved={lastSnapshotSaved}
+        envVarCount={envVarCount}
+        exportingZip={exportingZip}
+        canExportCode={canExportCode}
+        showDeployMenu={showDeployMenu}
+        setShowDeployMenu={setShowDeployMenu}
+        deploying={deploying}
+        unpublishing={unpublishing}
+        deployUrl={deployUrl}
+        deploymentId={deploymentId}
+        vercelProjectName={vercelProjectName}
+        deployReadyState={deployReadyState}
+        deployInspectorUrl={deployInspectorUrl}
+        deployError={deployError}
+        prodDatabaseUrl={prodDatabaseUrl}
+        setProdDatabaseUrl={setProdDatabaseUrl}
+        deletingProject={deletingProject}
+        onUndo={(hash) => void handleUndo(hash)}
+        onManualSnapshot={() => void handleManualSnapshot()}
+        onOpenSecrets={() => setShowEnvModal(true)}
+        onExportZip={() => void handleExportZip()}
+        onOpenGitHub={() => setShowGitHubModal(true)}
+        onOpenExpo={() => setShowExpoModal(true)}
+        onProGate={(feat) => setProGateFeature(feat)}
+        onDeployToVercel={() => void handleDeployToVercel()}
+        onUnpublishDeployment={() => void handleUnpublishDeployment()}
+        onDeleteProject={() => void handleDeleteProject()}
+      />
 
       {/* Guided Step-by-Step Progress & Next Step Bar */}
       <GuidedNextStepBar
@@ -2872,374 +2220,73 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
             )}
 
             {activeTab === "code" && (
-              <div className="flex h-full overflow-hidden rounded-xl border border-border bg-panel">
-                <aside className="w-56 shrink-0 overflow-y-auto border-r border-border bg-surface/60 p-2">
-                  <div className="flex items-center justify-between px-2 py-1">
-                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                      {sandboxId ? "Live Sandbox Files" : "Starter Template"}
-                    </p>
-                    {sandboxId && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const res = await fetch("/api/sandbox", {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ action: "files", sandboxId }),
-                          });
-                          const data = await res.json();
-                          if (res.ok && Array.isArray(data.files)) {
-                            setLiveFiles(data.files);
-                            showToast("File tree refreshed.");
-                          }
-                        }}
-                        className="text-slate-400 hover:text-white"
-                        title="Refresh file list"
-                      >
-                        <RefreshCw className="h-3 w-3" />
-                      </button>
-                    )}
-                  </div>
-                  <div className="mt-1 space-y-1">
-                    {liveFiles.map((filePath) => (
-                      <button
-                        key={filePath}
-                        type="button"
-                        onClick={() => {
-                          if (sandboxId) {
-                            fetchSandboxFile(sandboxId, filePath);
-                          } else {
-                            setSelectedFilePath(filePath);
-                            const found = STARTER_WORKSPACE_FILES.find(
-                              (f) => f.path === filePath
-                            );
-                            if (found) {
-                              setSavedFileContent(found.content);
-                              setDraftFileContent(found.content);
-                            }
-                          }
-                        }}
-                        className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition ${
-                          filePath === selectedFilePath
-                            ? "bg-accent-soft text-indigo-200"
-                            : "text-slate-400 hover:bg-panel hover:text-slate-200"
-                        }`}
-                      >
-                        <FileCode2 className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate">{filePath}</span>
-                      </button>
-                    ))}
-                  </div>
-                </aside>
-
-                <div className="flex min-w-0 flex-1 flex-col overflow-hidden p-3">
-                  <div className="mb-2 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 font-mono text-xs text-slate-300">
-                      <span>{selectedFilePath}</span>
-                      {loadingFile && (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-400" />
-                      )}
-                      {isFileDirty && (
-                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
-                          Unsaved
-                        </span>
-                      )}
-                    </div>
-
-                    {sandboxId && (
-                      <div className="flex items-center gap-1.5">
-                        {isFileDirty && (
-                          <button
-                            type="button"
-                            onClick={() => setDraftFileContent(savedFileContent)}
-                            className="rounded-md border border-border bg-surface px-2 py-1 text-[11px] text-slate-300 hover:text-white"
-                          >
-                            Discard
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          disabled={!isFileDirty || savingFile}
-                          onClick={handleSaveCurrentFile}
-                          className="inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-accent-hover disabled:opacity-50"
-                          title="Save to live E2B sandbox (Ctrl+S)"
-                        >
-                          {savingFile ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <Save className="h-3 w-3" />
-                          )}
-                          Save &amp; Sync
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  <textarea
-                    value={draftFileContent}
-                    onChange={(e) => setDraftFileContent(e.target.value)}
-                    onKeyDown={(e) => {
-                      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-                        e.preventDefault();
-                        handleSaveCurrentFile();
-                      }
-                    }}
-                    readOnly={!sandboxId}
-                    spellCheck={false}
-                    className="h-full w-full flex-1 resize-none rounded-lg border border-border bg-canvas p-4 font-mono text-xs leading-relaxed text-slate-200 focus:border-accent focus:outline-none"
-                  />
-                </div>
-              </div>
+              <CodeEditorPanel
+                sandboxId={sandboxId}
+                liveFiles={liveFiles}
+                selectedFilePath={selectedFilePath}
+                draftFileContent={draftFileContent}
+                isFileDirty={isFileDirty}
+                loadingFile={loadingFile}
+                savingFile={savingFile}
+                onRefreshFiles={async () => {
+                  if (!sandboxId) return;
+                  const res = await fetch("/api/sandbox", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ action: "files", sandboxId }),
+                  });
+                  const data = await res.json();
+                  if (res.ok && Array.isArray(data.files)) {
+                    setLiveFiles(data.files);
+                    showToast("File tree refreshed.");
+                  }
+                }}
+                onSelectFile={(filePath) => {
+                  if (sandboxId) {
+                    fetchSandboxFile(sandboxId, filePath);
+                  } else {
+                    setSelectedFilePath(filePath);
+                    const found = STARTER_WORKSPACE_FILES.find(
+                      (f) => f.path === filePath
+                    );
+                    if (found) {
+                      setSavedFileContent(found.content);
+                      setDraftFileContent(found.content);
+                    }
+                  }
+                }}
+                onChangeDraft={setDraftFileContent}
+                onDiscardDraft={() => setDraftFileContent(savedFileContent)}
+                onSaveFile={() => void handleSaveCurrentFile()}
+              />
             )}
 
-            {activeTab === "db" && (() => {
-              const activeTable =
-                dbTables.find((t) => t.name === selectedTableName) ??
-                dbTables[0] ??
-                null;
-              return (
-                <div className="flex h-full overflow-hidden rounded-xl border border-border bg-panel">
-                  <aside className="w-52 shrink-0 overflow-y-auto border-r border-border bg-surface/60 p-2">
-                    <div className="flex items-center justify-between px-2 py-1">
-                      <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                        SQLite Tables ({dbTables.length})
-                      </p>
-                      {sandboxId && (
-                        <button
-                          type="button"
-                          onClick={() => refreshSandboxDb(sandboxId)}
-                          className="text-slate-400 hover:text-white"
-                          title="Refresh live tables"
-                        >
-                          <RefreshCw
-                            className={`h-3 w-3 ${dbLoading ? "animate-spin" : ""}`}
-                          />
-                        </button>
-                      )}
-                    </div>
-
-                    {dbTables.length === 0 ? (
-                      <p className="px-2 py-3 text-[11px] text-slate-500">
-                        {dbLoading
-                          ? "Loading tables..."
-                          : "No tables found yet. Build an app or click Refresh."}
-                      </p>
-                    ) : (
-                      <div className="mt-1 space-y-1">
-                        {dbTables.map((tbl) => (
-                          <button
-                            key={tbl.name}
-                            type="button"
-                            onClick={() => setSelectedTableName(tbl.name)}
-                            className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
-                              tbl.name === activeTable?.name
-                                ? "bg-accent-soft text-indigo-200"
-                                : "text-slate-400 hover:bg-panel hover:text-slate-200"
-                            }`}
-                          >
-                            <span className="truncate font-mono">{tbl.name}</span>
-                            <span className="rounded bg-canvas px-1.5 py-0.5 text-[10px] text-slate-400">
-                              {tbl.rowCount}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </aside>
-
-                  <div className="flex min-w-0 flex-1 flex-col overflow-hidden p-3">
-                    {!activeTable ? (
-                      <div className="flex flex-1 flex-col items-center justify-center text-center text-xs text-slate-400">
-                        <Database className="mb-2 h-8 w-8 text-slate-600" />
-                        <p>
-                          {sandboxId
-                            ? "Click Refresh to inspect live Prisma SQLite tables."
-                            : "Boot the E2B sandbox to inspect its database."}
-                        </p>
-                      </div>
-                    ) : (
-                      <>
-                        <div className="mb-2 flex items-center justify-between">
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono text-xs font-semibold text-white">
-                              {activeTable.name}
-                            </span>
-                            <span className="rounded bg-surface px-2 py-0.5 text-[10px] text-slate-400">
-                              {activeTable.rowCount} total rows
-                              {activeTable.rowCount > 50 ? " (showing 50)" : ""}
-                            </span>
-                          </div>
-                          {sandboxId && (
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                disabled={dbResetting || dbLoading}
-                                onClick={() => void handleResetSandboxDb()}
-                                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-50"
-                                title="Clear all rows and re-seed clean demo records"
-                              >
-                                {dbResetting ? (
-                                  <Loader2 className="h-3 w-3 animate-spin" />
-                                ) : (
-                                  <RotateCcw className="h-3 w-3" />
-                                )}
-                                {dbResetting ? "Resetting..." : "Reset Demo Data"}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={dbLoading || dbResetting}
-                                onClick={() => refreshSandboxDb(sandboxId)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1 text-[11px] text-slate-300 hover:text-white disabled:opacity-50"
-                              >
-                                <RefreshCw
-                                  className={`h-3 w-3 ${dbLoading ? "animate-spin" : ""}`}
-                                />
-                                Refresh
-                              </button>
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-border bg-canvas">
-                          {activeTable.rows.length === 0 ? (
-                            <div className="p-6 text-center text-xs text-slate-500">
-                              Table is empty. Interact with your Live Preview to
-                              insert records!
-                            </div>
-                          ) : (
-                            <table className="w-full border-collapse text-left font-mono text-[11px]">
-                              <thead className="sticky top-0 border-b border-border bg-surface text-[10px] uppercase text-slate-400">
-                                <tr>
-                                  {activeTable.columns.map((col) => (
-                                    <th key={col} className="whitespace-nowrap px-3 py-2">
-                                      {col}
-                                    </th>
-                                  ))}
-                                  {activeTable.columns.includes("id") && (
-                                    <th className="w-10 px-2 py-2 text-right">
-                                      Del
-                                    </th>
-                                  )}
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-border/50 text-slate-300">
-                                {activeTable.rows.map((row, rIdx) => {
-                                  const rowId =
-                                    typeof row.id === "string" ||
-                                    typeof row.id === "number"
-                                      ? String(row.id)
-                                      : null;
-                                  return (
-                                    <tr
-                                      key={rowId ?? rIdx}
-                                      className="hover:bg-panel/60"
-                                    >
-                                      {activeTable.columns.map((col) => {
-                                        const val = row[col];
-                                        const display =
-                                          val === null || val === undefined
-                                            ? "null"
-                                            : String(val);
-                                        return (
-                                          <td
-                                            key={col}
-                                            title={display}
-                                            className="max-w-[200px] truncate px-3 py-2"
-                                          >
-                                            {val === null || val === undefined ? (
-                                              <span className="text-slate-600">
-                                                null
-                                              </span>
-                                            ) : (
-                                              display
-                                            )}
-                                          </td>
-                                        );
-                                      })}
-                                      {activeTable.columns.includes("id") && (
-                                        <td className="px-2 py-1.5 text-right">
-                                          {rowId && (
-                                            <button
-                                              type="button"
-                                              disabled={
-                                                deletingRowId ===
-                                                `${activeTable.name}:${rowId}`
-                                              }
-                                              onClick={() =>
-                                                handleDeleteDbRow(
-                                                  activeTable.name,
-                                                  rowId
-                                                )
-                                              }
-                                              className="rounded p-1 text-slate-500 hover:bg-rose-500/15 hover:text-rose-400 disabled:opacity-50"
-                                              title="Delete row"
-                                            >
-                                              <Trash2 className="h-3 w-3" />
-                                            </button>
-                                          )}
-                                        </td>
-                                      )}
-                                    </tr>
-                                  );
-                                })}
-                              </tbody>
-                            </table>
-                          )}
-                        </div>
-                      </>
-                    )}
-                  </div>
-                </div>
-              );
-            })()}
+            {activeTab === "db" && (
+              <DatabasePanel
+                sandboxId={sandboxId}
+                dbTables={dbTables}
+                selectedTableName={selectedTableName}
+                dbLoading={dbLoading}
+                dbResetting={dbResetting}
+                deletingRowId={deletingRowId}
+                onSelectTable={setSelectedTableName}
+                onRefresh={() => {
+                  if (sandboxId) void refreshSandboxDb(sandboxId);
+                }}
+                onResetDemoData={() => void handleResetSandboxDb()}
+                onDeleteRow={(tbl, id) => void handleDeleteDbRow(tbl, id)}
+              />
+            )}
 
             {activeTab === "logs" && (
-              <div className="flex h-full flex-col gap-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-300">
-                    Orchestrator &amp; Sandbox Dev Logs
-                  </span>
-                  {sandboxId && (
-                    <button
-                      type="button"
-                      onClick={() => refreshSandboxLogs(sandboxId)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1 text-xs text-slate-300 hover:text-white"
-                    >
-                      <RefreshCw className="h-3 w-3" />
-                      Refresh Logs
-                    </button>
-                  )}
-                </div>
-
-                <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-2">
-                  <div className="overflow-auto rounded-xl border border-border bg-panel p-3 font-mono text-xs text-slate-300">
-                    <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-indigo-300">
-                      AppForge Agent Log
-                    </div>
-                    {logs.map((line, idx) => (
-                      <div key={idx} className="py-0.5">
-                        {line}
-                      </div>
-                    ))}
-                  </div>
-                  <div className="overflow-auto rounded-xl border border-border bg-panel p-3 font-mono text-xs text-slate-300">
-                    <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
-                      E2B Next.js Server (/tmp/next-dev.log)
-                    </div>
-                    {devLogs.length === 0 ? (
-                      <div className="text-slate-500">
-                        Waiting for E2B dev server output...
-                      </div>
-                    ) : (
-                      devLogs.map((line, idx) => (
-                        <div key={idx} className="py-0.5">
-                          {line}
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              </div>
+              <LogsPanel
+                sandboxId={sandboxId}
+                logs={logs}
+                devLogs={devLogs}
+                onRefreshLogs={() => {
+                  if (sandboxId) void refreshSandboxLogs(sandboxId);
+                }}
+              />
             )}
           </div>
         </section>
@@ -3282,81 +2329,10 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
       />
 
       {/* Pro Feature Upgrade Modal (Export ZIP / GitHub / Expo) */}
-      {proGateFeature && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setProGateFeature(null);
-          }}
-        >
-          <div className="w-full max-w-md rounded-2xl border border-indigo-500/40 bg-panel p-6 shadow-2xl">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/15 text-amber-300">
-                  <Lock className="h-4 w-4" />
-                </div>
-                <div>
-                  <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-300">
-                    Pro Studio Feature
-                  </span>
-                  <h2 className="mt-1 text-base font-semibold text-white">
-                    Unlock {proGateFeature}
-                  </h2>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setProGateFeature(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-surface hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <p className="mt-3 text-xs leading-relaxed text-slate-300">
-              Free &amp; Hosting plans include live cloud preview and hosting.
-              Upgrade to <strong className="text-white">Pro Studio ($19/mo)</strong>{" "}
-              for full source code ownership &amp; app-store builds:
-            </p>
-
-            <ul className="mt-3 space-y-1.5 text-xs text-slate-300">
-              <li className="flex items-center gap-2">
-                <Check className="h-3.5 w-3.5 text-emerald-400" />
-                Download full Next.js + Prisma source ZIP
-              </li>
-              <li className="flex items-center gap-2">
-                <Check className="h-3.5 w-3.5 text-emerald-400" />
-                1-Click Push generated apps to GitHub
-              </li>
-              <li className="flex items-center gap-2">
-                <Check className="h-3.5 w-3.5 text-emerald-400" />
-                Expo Play Store (.aab) &amp; iOS App Store (.ipa) Export
-              </li>
-              <li className="flex items-center gap-2">
-                <Check className="h-3.5 w-3.5 text-emerald-400" />
-                30,000 monthly build credits + permanent hosting
-              </li>
-            </ul>
-
-            <div className="mt-5 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setProGateFeature(null)}
-                className="rounded-lg border border-border bg-surface px-3.5 py-2 text-xs text-slate-300 hover:text-white"
-              >
-                Maybe Later
-              </button>
-              <Link
-                href="/billing"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-500"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                View Plans on /billing
-              </Link>
-            </div>
-          </div>
-        </div>
-      )}
+      <ProGateModal
+        featureName={proGateFeature}
+        onClose={() => setProGateFeature(null)}
+      />
 
       {/* Toast Notification */}
       {toast && (

@@ -1,13 +1,11 @@
-import { generateText, type ModelMessage } from "ai";
-import type { Sandbox } from "e2b";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { generateWithFailover } from "@/lib/ai/failover";
 import {
   extractErrorMessage,
   parseAgentOutput,
 } from "@/lib/ai/file-parser";
 import {
-  getFallbackModels,
   resolveModel,
   type ResolvedModel,
 } from "@/lib/ai/models";
@@ -18,6 +16,13 @@ import {
   FRONTEND_STAGE_SYSTEM_PROMPT,
   PLAN_ONLY_SYSTEM_PROMPT,
 } from "@/lib/ai/prompts";
+import {
+  assessMvpRichness,
+  buildWorkspaceContext,
+  isStarterPageStillUnchanged,
+  runLiveSmokeProbe,
+  truncateText as truncate,
+} from "@/lib/ai/workspace-context";
 import { getAppTypePreset } from "@/lib/app-types";
 import {
   requireAuthenticatedUser,
@@ -26,7 +31,6 @@ import {
 } from "@/lib/auth/api-guard";
 import {
   deductCredits,
-  extractTokenUsage,
   getUserCreditBalance,
 } from "@/lib/billing/credits";
 import {
@@ -37,7 +41,6 @@ import {
   getOrCreateSandbox,
   isE2BConfigured,
   listAppFiles,
-  readAppFile,
   readDevLogs,
   safeRunCommand,
   startOrRestartDevServer,
@@ -50,7 +53,6 @@ import {
   SANDBOX_UI_KIT_FILES,
 } from "@/lib/sandbox/starter-template";
 import { saveProjectSnapshot } from "@/lib/sandbox/snapshot";
-import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type { AgentToolStep, ModelChoice, TaskKind } from "@/lib/types";
 
 export const maxDuration = 300;
@@ -84,293 +86,6 @@ const chatSchema = z.object({
 
 function ndjsonLine(obj: Record<string, unknown>): Uint8Array {
   return new TextEncoder().encode(`${JSON.stringify(obj)}\n`);
-}
-
-function truncate(text: string, max = 4000): string {
-  if (text.length <= max) return text;
-  return `${text.slice(0, max)}\n... [truncated ${text.length - max} chars]`;
-}
-
-async function buildWorkspaceContext(
-  sandbox: Sandbox,
-  mode: "full" | "compact" = "full"
-): Promise<string> {
-  const files = await listAppFiles(sandbox);
-  const apiFiles = files.filter(
-    (f) =>
-      f.startsWith("src/app/api/") &&
-      (f.endsWith(".ts") || f.endsWith(".tsx"))
-  );
-  const libFiles = files.filter(
-    (f) => f.startsWith("src/lib/") && (f.endsWith(".ts") || f.endsWith(".tsx"))
-  );
-  const componentFiles = files.filter(
-    (f) =>
-      f.startsWith("src/components/") &&
-      (f.endsWith(".ts") || f.endsWith(".tsx"))
-  );
-
-  const priorityFiles =
-    mode === "full"
-      ? [
-          "prisma/schema.prisma",
-          ...libFiles,
-          ...apiFiles,
-          "src/app/page.tsx",
-          ...componentFiles,
-          "src/app/layout.tsx",
-          "package.json",
-        ]
-      : ["prisma/schema.prisma", "src/app/page.tsx", ...apiFiles];
-
-  const maxFiles = mode === "full" ? 16 : 4;
-  const maxTotalChars = mode === "full" ? 45_000 : 5_500;
-  const maxPerFileChars = mode === "full" ? 5_000 : 1_600;
-
-  const uniqueToRead = Array.from(new Set(priorityFiles))
-    .filter((f) => files.includes(f))
-    .slice(0, maxFiles);
-
-  const blocks: string[] = [
-    `Files in /home/user/app:\n${files.map((f) => `- ${f}`).join("\n")}`,
-  ];
-
-  let totalChars = 0;
-  for (const relPath of uniqueToRead) {
-    if (totalChars >= maxTotalChars) break;
-    try {
-      const content = await readAppFile(sandbox, relPath);
-      const remaining = Math.max(400, maxTotalChars - totalChars);
-      const clipped = truncate(content, Math.min(maxPerFileChars, remaining));
-      totalChars += clipped.length;
-      blocks.push(`--- ${relPath} ---\n${clipped}`);
-    } catch {
-      // Skip unreadable file
-    }
-  }
-
-  return blocks.join("\n\n");
-}
-
-async function isStarterPageStillUnchanged(sandbox: Sandbox): Promise<boolean> {
-  try {
-    const pageContent = await readAppFile(sandbox, "src/app/page.tsx");
-    return pageContent.includes("Your Full-Stack Sandbox Is Live");
-  } catch {
-    return true;
-  }
-}
-
-/**
- * Evaluates whether a newly scaffolded app's UI is too thin, static, or contains placeholder text
- * so the orchestrator can automatically run a WOW-factor enhancement pass before showing the preview.
- */
-async function assessMvpRichness(sandbox: Sandbox): Promise<{
-  needsUpgrade: boolean;
-  reasons: string[];
-}> {
-  const reasons: string[] = [];
-  try {
-    const allFiles = await listAppFiles(sandbox);
-    const uiFiles = allFiles.filter(
-      (f) =>
-        f === "src/app/page.tsx" ||
-        (f.startsWith("src/components/") &&
-          (f.endsWith(".tsx") || f.endsWith(".ts")))
-    );
-
-    let combinedUi = "";
-    for (const f of uiFiles.slice(0, 6)) {
-      try {
-        combinedUi += `\n${await readAppFile(sandbox, f)}`;
-      } catch {
-        // Ignore unreadable file
-      }
-    }
-
-    if (combinedUi.length < 4500) {
-      reasons.push(
-        `UI code is very thin (${combinedUi.length} chars) — expand it into a rich, multi-view, visually polished interactive experience with SVG progress rings/charts, bottom sheets/modals, and full CRUD.`
-      );
-    }
-
-    if (/\b(coming soon|placeholder|todo:|not implemented yet)\b/i.test(combinedUi)) {
-      reasons.push(
-        `Found placeholder/dummy text ("coming soon" / "placeholder" / "TODO") — replace EVERY placeholder with real working interactive UI wired to API routes.`
-      );
-    }
-
-    if (!combinedUi.includes("fetch(")) {
-      reasons.push(
-        "UI does not call any /api/ endpoints with fetch() — wire live GET/POST/PATCH/DELETE calls to Prisma SQLite so all changes persist."
-      );
-    }
-
-    if (!/onClick=|onSubmit=/.test(combinedUi)) {
-      reasons.push(
-        "UI lacks interactive button/form handlers — add rich clickable controls, filters, create/edit forms, and live interactive feedback."
-      );
-    }
-  } catch {
-    // Non-fatal
-  }
-
-  return {
-    needsUpgrade: reasons.length > 0,
-    reasons,
-  };
-}
-
-function buildModelMessages(
-  messages: Array<{ role: "user" | "assistant" | "system"; content: string }>,
-  images?: string[]
-): ModelMessage[] {
-  const sliced = messages.slice(-4).map((m) => ({
-    role: m.role,
-    content: truncate(m.content, 2500),
-  }));
-
-  if (!images || images.length === 0) {
-    return sliced;
-  }
-
-  // Attach reference screenshots to the latest user message for multimodal vision generation
-  const lastUserIdx = [...sliced]
-    .map((m) => m.role)
-    .lastIndexOf("user");
-
-  return sliced.map((m, idx): ModelMessage => {
-    if (idx === lastUserIdx && m.role === "user") {
-      return {
-        role: "user",
-        content: [
-          {
-            type: "text",
-            text: `${m.content}\n\n[Attached Design/Screenshot Reference]: Carefully inspect the attached UI screenshot(s) and recreate their visual layout, color palette, card hierarchy, navigation structure, and interactive controls faithfully using Tailwind CSS and Lucide icons.`,
-          },
-          ...images.map((dataUrl) => ({
-            type: "image" as const,
-            image: dataUrl,
-          })),
-        ],
-      };
-    }
-    return m;
-  });
-}
-
-async function generateWithFailover(params: {
-  primary: ResolvedModel;
-  system: string;
-  compactSystem?: string;
-  messages: Array<{ role: "user" | "assistant" | "system"; content: string }>;
-  images?: string[];
-  maxTokensOverride?: number;
-  onSwitch: (candidate: ResolvedModel, reason: string) => void;
-}): Promise<{
-  text: string;
-  finishReason: string;
-  resolved: ResolvedModel;
-  inputTokens: number;
-  outputTokens: number;
-}> {
-  const hasImages = Boolean(params.images && params.images.length > 0);
-  const rawCandidates = [params.primary, ...getFallbackModels(params.primary)];
-  const isVisionProvider = (p: ResolvedModel["provider"]) =>
-    p === "anthropic" || p === "openai" || p === "gemini";
-
-  // When images are attached, prioritize vision-capable engines first
-  const candidates = hasImages
-    ? [
-        ...rawCandidates.filter((c) => isVisionProvider(c.provider)),
-        ...rawCandidates.filter((c) => !isVisionProvider(c.provider)),
-      ]
-    : rawCandidates;
-
-  let lastError = "AI provider failed.";
-
-  for (let i = 0; i < candidates.length; i++) {
-    const candidate = candidates[i];
-    if (i > 0) {
-      params.onSwitch(candidate, lastError);
-    }
-
-    try {
-      // Per-provider output budgets & context sizing
-      const maxOutputTokens =
-        params.maxTokensOverride ??
-        (candidate.provider === "groq"
-          ? 6500
-          : candidate.provider === "gemini"
-            ? 24576
-            : 16384);
-      const effectiveSystem =
-        candidate.provider === "groq" && params.compactSystem
-          ? params.compactSystem
-          : params.system;
-      const effectiveMessages =
-        candidate.provider === "groq"
-          ? params.messages.slice(-4)
-          : params.messages;
-      const modelMessages = buildModelMessages(
-        effectiveMessages,
-        isVisionProvider(candidate.provider) ? params.images : undefined
-      );
-
-      const isGemini3 =
-        candidate.provider === "gemini" &&
-        /^gemini-3/i.test(candidate.modelId);
-
-      const res = await generateText({
-        model: candidate.model,
-        system: effectiveSystem,
-        messages: modelMessages,
-        maxOutputTokens,
-        maxRetries: 1,
-        abortSignal: AbortSignal.timeout(110_000),
-        providerOptions:
-          candidate.provider === "gemini"
-            ? {
-                google: {
-                  thinkingConfig: isGemini3
-                    ? { thinkingLevel: "low" }
-                    : { thinkingBudget: 1024 },
-                },
-              }
-            : undefined,
-      });
-
-      if (!res.text || res.text.trim().length < 20) {
-        throw new Error(
-          `Model returned empty output (finishReason: ${String(res.finishReason ?? "unknown")}).`
-        );
-      }
-
-      const inputChars =
-        effectiveSystem.length +
-        effectiveMessages.reduce((sum, m) => sum + m.content.length, 0);
-      const usage = extractTokenUsage(res, {
-        inputChars,
-        outputChars: res.text.length,
-      });
-
-      return {
-        text: res.text,
-        finishReason: String(res.finishReason ?? "stop"),
-        resolved: candidate,
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
-      };
-    } catch (err) {
-      lastError = extractErrorMessage(err);
-      console.error(
-        `Model ${candidate.provider}/${candidate.modelId} failed:`,
-        lastError
-      );
-    }
-  }
-
-  throw new Error(lastError);
 }
 
 export async function POST(request: Request) {
@@ -1250,49 +965,7 @@ Output ONLY the remaining/updated \`<appforge_file path="...">...</appforge_file
             }
 
             // Live runtime smoke-check on "/" + primary GET /api/* routes (also triggers auto-seed!)
-            const runSmokeProbe = async () => {
-              const allNow = await listAppFiles(sandbox);
-              const topApiPaths = allNow
-                .filter((f) => /^src\/app\/api\/[^/]+\/route\.ts$/.test(f))
-                .map((f) =>
-                  f.replace(/^src\/app/, "").replace(/\/route\.ts$/, "")
-                )
-                .slice(0, 3);
-
-              const rootSmoke = await safeRunCommand(
-                sandbox,
-                `code="000"
-                for i in 1 2 3 4 5; do
-                  code=$(curl -s --max-time 20 -o /tmp/smoke.html -w "%{http_code}" http://127.0.0.1:3000/ 2>/dev/null || true)
-                  if [ -n "$code" ] && [ "$code" != "000" ]; then
-                    break
-                  fi
-                  sleep 2
-                done
-                echo "$code"`,
-                { cwd: "/home/user", timeoutMs: 45_000 }
-              );
-              const rootCode =
-                rootSmoke.stdout.trim().split(/\r?\n/).pop() || "000";
-
-              let apiFailure: string | null = null;
-              for (const apiPath of topApiPaths) {
-                const apiRes = await safeRunCommand(
-                  sandbox,
-                  `curl -s --max-time 15 -o /tmp/api-smoke.json -w "%{http_code}" http://127.0.0.1:3000${apiPath} 2>/dev/null || true`,
-                  { cwd: "/home/user", timeoutMs: 20_000 }
-                );
-                const apiCode = apiRes.stdout.trim();
-                if (/^5\d{2}$/.test(apiCode)) {
-                  apiFailure = `GET ${apiPath} returned HTTP ${apiCode}`;
-                  break;
-                }
-              }
-
-              return { rootCode, apiFailure };
-            };
-
-            let { rootCode: httpCode, apiFailure } = await runSmokeProbe();
+            let { rootCode: httpCode, apiFailure } = await runLiveSmokeProbe(sandbox);
 
             // Automatic live runtime HTTP 500 self-heal pass
             if (httpCode.startsWith("5") || apiFailure) {
@@ -1338,7 +1011,7 @@ Output ONLY the remaining/updated \`<appforge_file path="...">...</appforge_file
                 { timeoutMs: 90_000 }
               );
               await startOrRestartDevServer(sandbox);
-              const recheck = await runSmokeProbe();
+              const recheck = await runLiveSmokeProbe(sandbox);
               httpCode = recheck.rootCode;
               apiFailure = recheck.apiFailure;
 
