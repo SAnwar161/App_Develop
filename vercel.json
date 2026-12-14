@@ -13,6 +13,9 @@
     },
     "src/app/api/sandbox/export/route.ts": {
       "maxDuration": 60
+    },
+    "src/app/api/admin/cleanup-trials/route.ts": {
+      "maxDuration": 60
     }
   },
   "crons": [

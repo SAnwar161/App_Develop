@@ -1,22 +1,35 @@
+import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { runTrialCleanup } from "@/lib/admin/cleanup";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const cleanupSchema = z.object({
   dryRun: z.boolean().default(true),
   userId: z.string().uuid().optional(),
 });
 
+function safeEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 function isAuthorized(request: Request): boolean {
   const authHeader = request.headers.get("authorization") || "";
   const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+  if (!token) return false;
+
   const validSecrets = [
     process.env.CRON_SECRET?.trim(),
     process.env.ADMIN_CLEANUP_SECRET?.trim(),
     process.env.SUPABASE_SERVICE_ROLE_KEY?.trim(),
-  ].filter(Boolean);
+  ].filter((s): s is string => Boolean(s));
 
-  return Boolean(token && validSecrets.includes(token));
+  return validSecrets.some((secret) => safeEqual(token, secret));
 }
 
 /**
@@ -33,7 +46,11 @@ export async function GET(request: Request) {
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: result.status });
   }
-  return NextResponse.json(result.data);
+  const ranAt = new Date().toISOString();
+  console.log(
+    `[cron:cleanup-trials] ranAt=${ranAt} dryRun=${dryRun} cleaned=${result.data.cleanedCount ?? 0} matched=${result.data.matchedUsers ?? 0}`
+  );
+  return NextResponse.json({ ...result.data, ranAt });
 }
 
 /**

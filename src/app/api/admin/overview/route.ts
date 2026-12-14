@@ -100,11 +100,17 @@ export async function GET() {
     summary: {
       totalUsers: users.length,
       proUsers: users.filter((u) => u.plan === "pro").length,
+      hostingUsers: users.filter((u) => u.plan === "hosting").length,
       totalApps: projectRows.length,
       deployedApps: projectRows.filter((p) => Boolean(p.deploy_url)).length,
       activeVercelProjects: users.filter((u) => Boolean(u.vercel_project_id))
         .length,
       expiredTrialsPending: users.filter((u) => u.expiredTrial).length,
+    },
+    cron: {
+      configured: Boolean(process.env.CRON_SECRET?.trim()),
+      schedule: "Daily at 03:00 UTC (0 3 * * *)",
+      path: "/api/admin/cleanup-trials",
     },
     providerUsage: Array.from(providerUsageMap.values()).sort(
       (a, b) => b.creditsBurned - a.creditsBurned

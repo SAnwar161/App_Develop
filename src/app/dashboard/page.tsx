@@ -4,6 +4,7 @@ import { ProjectCard } from "@/components/dashboard/ProjectCard";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type { ProjectRecord } from "@/lib/types";
 import {
+  AlertTriangle,
   Coins,
   FolderKanban,
   Globe,
@@ -55,6 +56,19 @@ export default async function DashboardPage() {
     }
   }
 
+  const deployedCount = projects.filter((p) => Boolean(p.deploy_url)).length;
+  const trialDaysLeft =
+    plan === "free" && trialEndsAt
+      ? Math.ceil(
+          (new Date(trialEndsAt).getTime() - Date.now()) / (1000 * 60 * 60 * 24)
+        )
+      : null;
+  const showTrialBanner =
+    Boolean(userEmail) &&
+    plan === "free" &&
+    trialDaysLeft !== null &&
+    (trialDaysLeft <= 0 || (trialDaysLeft <= 7 && (deployedCount > 0 || Boolean(vercelProjectName))));
+
   return (
     <div className="flex min-h-screen flex-col">
       <TopNav />
@@ -102,6 +116,45 @@ export default async function DashboardPage() {
             </Link>
           </div>
         </div>
+
+        {/* Free Hosting Trial Countdown / Win-Back Banner */}
+        {showTrialBanner && trialDaysLeft !== null && (
+          <div
+            className={`mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+              trialDaysLeft <= 0
+                ? "border-rose-500/40 bg-rose-500/10 text-rose-100"
+                : "border-amber-500/40 bg-amber-500/10 text-amber-100"
+            }`}
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle
+                className={`mt-0.5 h-4 w-4 shrink-0 ${
+                  trialDaysLeft <= 0 ? "text-rose-400" : "text-amber-300"
+                }`}
+              />
+              <div>
+                <p className="font-semibold">
+                  {trialDaysLeft <= 0
+                    ? "Your free hosting trial has ended"
+                    : `Your free hosting trial ends in ${trialDaysLeft} day${
+                        trialDaysLeft === 1 ? "" : "s"
+                      }`}
+                </p>
+                <p className="mt-0.5 opacity-90">
+                  {trialDaysLeft <= 0
+                    ? "Live Vercel deployments on expired free accounts are paused during nightly cleanup (your saved code snapshots remain safe). Upgrade to Keep Apps Live ($9/mo) to stay online permanently."
+                    : "Upgrade to Keep Apps Live ($9/mo) or Pro Studio ($19/mo) so your deployed apps and custom domains stay permanently online."}
+                </p>
+              </div>
+            </div>
+            <Link
+              href="/billing"
+              className="shrink-0 rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-accent-hover"
+            >
+              Keep Apps Live ($9/mo) →
+            </Link>
+          </div>
+        )}
 
         {/* Guided Next-Step Banner */}
         <div className="mt-6 rounded-xl border border-indigo-500/25 bg-indigo-500/5 px-4 py-2.5 text-xs text-slate-300">

@@ -18,6 +18,7 @@ import {
 interface AdminOverviewSummary {
   totalUsers: number;
   proUsers: number;
+  hostingUsers?: number;
   totalApps: number;
   deployedApps: number;
   activeVercelProjects: number;
@@ -47,6 +48,11 @@ interface AdminUserRow {
 
 interface AdminOverviewData {
   summary: AdminOverviewSummary;
+  cron?: {
+    configured: boolean;
+    schedule: string;
+    path: string;
+  };
   providerUsage: ProviderUsageRow[];
   users: AdminUserRow[];
 }
@@ -210,8 +216,14 @@ export function AdminDashboardClient({ adminEmail }: { adminEmail: string }) {
                 {data.summary.totalUsers}
               </div>
               <div className="mt-1 text-xs text-slate-400">
-                {data.summary.proUsers} Pro ·{" "}
-                {data.summary.totalUsers - data.summary.proUsers} Free
+                {data.summary.proUsers} Pro · {data.summary.hostingUsers ?? 0} Hosting ·{" "}
+                {Math.max(
+                  0,
+                  data.summary.totalUsers -
+                    data.summary.proUsers -
+                    (data.summary.hostingUsers ?? 0)
+                )}{" "}
+                Free
               </div>
             </div>
 
@@ -317,11 +329,27 @@ export function AdminDashboardClient({ adminEmail }: { adminEmail: string }) {
 
             {/* Trial Cleanup Control Panel */}
             <div className="rounded-2xl border border-border bg-panel p-5">
-              <div className="mb-2 flex items-center gap-2">
-                <Trash2 className="h-4 w-4 text-amber-400" />
-                <h2 className="text-sm font-semibold text-white">
-                  Expired Trial Teardown
-                </h2>
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Trash2 className="h-4 w-4 text-amber-400" />
+                  <h2 className="text-sm font-semibold text-white">
+                    Expired Trial Teardown
+                  </h2>
+                </div>
+                {data.cron && (
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                      data.cron.configured
+                        ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+                        : "border-amber-500/35 bg-amber-500/10 text-amber-200"
+                    }`}
+                  >
+                    <CheckCircle2 className="h-3 w-3" />
+                    {data.cron.configured
+                      ? `Nightly Cron Armed (${data.cron.schedule})`
+                      : "Set CRON_SECRET in Vercel to arm nightly cron"}
+                  </span>
+                )}
               </div>
               <p className="mb-4 text-xs leading-relaxed text-slate-400">
                 Deletes the single grouped Vercel project (
