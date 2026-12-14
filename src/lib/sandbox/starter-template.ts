@@ -7,8 +7,9 @@ export const APPFORGE_BRIDGE_SCRIPT_PATH = "public/__appforge-bridge.js";
 
 export const APPFORGE_BRIDGE_SCRIPT_CONTENT = `(function () {
   if (typeof window === "undefined" || window.parent === window) return;
-  if (window.__appforgeBridgeActive) return;
+  if (window.__appforgeBridgeVersion === 2) return;
   window.__appforgeBridgeActive = true;
+  window.__appforgeBridgeVersion = 2;
 
   var lastKey = "";
   var lastSentAt = 0;
@@ -81,6 +82,197 @@ export const APPFORGE_BRIDGE_SCRIPT_CONTENT = `(function () {
       });
     };
   }
+
+  // === Visual Click-to-Edit Element Picker (v2) ===
+  var pickerActive = false;
+  var overlayEl = null;
+  var labelEl = null;
+  var hoveredEl = null;
+
+  function ensureOverlay() {
+    if (overlayEl && labelEl) return;
+    overlayEl = document.createElement("div");
+    overlayEl.setAttribute("data-appforge-picker", "1");
+    overlayEl.style.cssText =
+      "position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #6366f1;background:rgba(99,102,241,0.14);border-radius:6px;box-sizing:border-box;display:none;transition:all 50ms ease;box-shadow:0 0 0 1px rgba(255,255,255,0.25) inset;";
+
+    labelEl = document.createElement("div");
+    labelEl.setAttribute("data-appforge-picker", "1");
+    labelEl.style.cssText =
+      "position:fixed;pointer-events:none;z-index:2147483647;background:#4f46e5;color:#ffffff;font:600 11px/1.2 ui-sans-serif,system-ui,-apple-system,sans-serif;padding:3px 7px;border-radius:5px;white-space:nowrap;max-width:260px;overflow:hidden;text-overflow:ellipsis;box-shadow:0 4px 12px rgba(0,0,0,0.35);display:none;";
+
+    document.documentElement.appendChild(overlayEl);
+    document.documentElement.appendChild(labelEl);
+  }
+
+  function hideOverlay() {
+    if (overlayEl) overlayEl.style.display = "none";
+    if (labelEl) labelEl.style.display = "none";
+    hoveredEl = null;
+  }
+
+  function buildSelector(el) {
+    var parts = [];
+    var cur = el;
+    var depth = 0;
+    while (cur && cur.nodeType === 1 && depth < 5) {
+      var tag = cur.tagName.toLowerCase();
+      if (cur.id) {
+        parts.unshift(tag + "#" + cur.id);
+        break;
+      }
+      var idx = 1;
+      var sib = cur.previousElementSibling;
+      while (sib) {
+        if (sib.tagName === cur.tagName) idx++;
+        sib = sib.previousElementSibling;
+      }
+      parts.unshift(idx > 1 ? tag + ":nth-of-type(" + idx + ")" : tag);
+      if (tag === "main" || tag === "body") break;
+      cur = cur.parentElement;
+      depth++;
+    }
+    return parts.join(" > ");
+  }
+
+  function getElementText(el) {
+    var raw = (el.innerText || el.textContent || "").replace(/\\s+/g, " ").trim();
+    return raw.slice(0, 120);
+  }
+
+  function getElementClass(el) {
+    if (typeof el.className === "string") return el.className.replace(/\\s+/g, " ").trim().slice(0, 240);
+    if (el.className && typeof el.className.baseVal === "string") {
+      return el.className.baseVal.replace(/\\s+/g, " ").trim().slice(0, 240);
+    }
+    return "";
+  }
+
+  function highlightElement(el) {
+    if (!el || el.nodeType !== 1 || el.getAttribute("data-appforge-picker") === "1") return;
+    if (el === document.documentElement || el === document.body) {
+      hideOverlay();
+      return;
+    }
+    ensureOverlay();
+    hoveredEl = el;
+    var rect = el.getBoundingClientRect();
+    overlayEl.style.display = "block";
+    overlayEl.style.top = rect.top + "px";
+    overlayEl.style.left = rect.left + "px";
+    overlayEl.style.width = rect.width + "px";
+    overlayEl.style.height = rect.height + "px";
+
+    var tag = el.tagName.toLowerCase();
+    var txt = getElementText(el);
+    var labelText = txt ? "<" + tag + '> "' + txt.slice(0, 28) + (txt.length > 28 ? "…" : "") + '"' : "<" + tag + ">";
+    labelEl.textContent = labelText;
+    labelEl.style.display = "block";
+    var topPos = rect.top - 24;
+    if (topPos < 4) topPos = Math.min(window.innerHeight - 26, rect.bottom + 4);
+    var leftPos = Math.max(4, Math.min(window.innerWidth - 200, rect.left));
+    labelEl.style.top = topPos + "px";
+    labelEl.style.left = leftPos + "px";
+  }
+
+  function onMouseMove(event) {
+    if (!pickerActive) return;
+    var target = document.elementFromPoint(event.clientX, event.clientY);
+    if (target && target !== hoveredEl) {
+      highlightElement(target);
+    }
+  }
+
+  function onMouseLeave() {
+    if (pickerActive) hideOverlay();
+  }
+
+  function onClickCapture(event) {
+    if (!pickerActive) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (typeof event.stopImmediatePropagation === "function") {
+      event.stopImmediatePropagation();
+    }
+    var target = document.elementFromPoint(event.clientX, event.clientY) || event.target;
+    if (!target || target.nodeType !== 1 || target.getAttribute("data-appforge-picker") === "1") return;
+
+    var tag = target.tagName.toLowerCase();
+    var text = getElementText(target);
+    var className = getElementClass(target);
+    var outer = "";
+    try {
+      outer = String(target.outerHTML || "").replace(/\\s+/g, " ").trim().slice(0, 420);
+    } catch (_) {}
+
+    setPickerMode(false);
+    try {
+      window.parent.postMessage(
+        {
+          source: "appforge-preview-element",
+          element: {
+            tagName: tag,
+            text: text,
+            className: className,
+            id: target.id || "",
+            ariaLabel: target.getAttribute("aria-label") || "",
+            placeholder: target.getAttribute("placeholder") || "",
+            href: target.getAttribute("href") || "",
+            selector: buildSelector(target),
+            pathname: window.location.pathname || "/",
+            outerHtmlSnippet: outer,
+          },
+        },
+        "*"
+      );
+    } catch (_) {}
+  }
+
+  function onKeyDown(event) {
+    if (!pickerActive) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setPickerMode(false);
+      try {
+        window.parent.postMessage({ source: "appforge-preview-picker-cancelled" }, "*");
+      } catch (_) {}
+    }
+  }
+
+  function setPickerMode(active) {
+    pickerActive = Boolean(active);
+    if (pickerActive) {
+      ensureOverlay();
+      document.documentElement.style.cursor = "crosshair";
+      window.addEventListener("mousemove", onMouseMove, true);
+      window.addEventListener("click", onClickCapture, true);
+      window.addEventListener("keydown", onKeyDown, true);
+      document.addEventListener("mouseleave", onMouseLeave);
+    } else {
+      hideOverlay();
+      document.documentElement.style.cursor = "";
+      window.removeEventListener("mousemove", onMouseMove, true);
+      window.removeEventListener("click", onClickCapture, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("mouseleave", onMouseLeave);
+    }
+  }
+
+  window.addEventListener("message", function (event) {
+    var data = event.data;
+    if (!data || data.source !== "appforge-studio") return;
+    if (data.type === "set-picker-mode") {
+      setPickerMode(Boolean(data.active));
+    } else if (data.type === "ping-bridge") {
+      try {
+        window.parent.postMessage({ source: "appforge-bridge-ready", version: 2 }, "*");
+      } catch (_) {}
+    }
+  });
+
+  try {
+    window.parent.postMessage({ source: "appforge-bridge-ready", version: 2 }, "*");
+  } catch (_) {}
 })();
 `;
 

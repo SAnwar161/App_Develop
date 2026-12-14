@@ -18,6 +18,7 @@ import {
   KeyRound,
   Loader2,
   Monitor,
+  MousePointerClick,
   RefreshCw,
   Rocket,
   Send,
@@ -42,6 +43,11 @@ import { GuidedNextStepBar } from "@/components/workspace/GuidedNextStepBar";
 import { LogsPanel } from "@/components/workspace/LogsPanel";
 import { ProGateModal } from "@/components/workspace/ProGateModal";
 import { QrPreviewPopover } from "@/components/workspace/QrPreviewPopover";
+import {
+  buildElementTargetedPrompt,
+  SelectedElementChip,
+  type SelectedPreviewElement,
+} from "@/components/workspace/SelectedElementChip";
 import { WorkspaceTopBar } from "@/components/workspace/WorkspaceTopBar";
 import type {
   AgentToolStep,
@@ -132,6 +138,13 @@ export function WorkspaceIDE({
   const [sandboxError, setSandboxError] = useState<string | null>(null);
   const [iframeKey, setIframeKey] = useState(0);
   const [restartingServer, setRestartingServer] = useState(false);
+  const previewIframeRef = useRef<HTMLIFrameElement>(null);
+  const pendingPickerRef = useRef(false);
+  const [bridgeVersion, setBridgeVersion] = useState(0);
+  const [pickerActive, setPickerActive] = useState(false);
+  const [syncingBridge, setSyncingBridge] = useState(false);
+  const [selectedElement, setSelectedElement] =
+    useState<SelectedPreviewElement | null>(null);
 
   // Phase 3: Snapshots, Git History & Live Code Editor
   const [history, setHistory] = useState<GitCheckpoint[]>([]);
@@ -237,19 +250,78 @@ export function WorkspaceIDE({
     setLogs((prev) => [...prev, `[${new Date().toLocaleTimeString()}] ${line}`]);
   }, []);
 
-  // Capture live client-side React/JS & API 500 errors posted from the preview iframe bridge
+  const postPickerModeToIframe = useCallback((active: boolean) => {
+    try {
+      previewIframeRef.current?.contentWindow?.postMessage(
+        { source: "appforge-studio", type: "set-picker-mode", active },
+        "*"
+      );
+    } catch {
+      // Ignore cross-origin frame postMessage issues during reload
+    }
+  }, []);
+
+  const handleToggleElementPicker = useCallback(async () => {
+    if (!previewUrl || sandboxState !== "ready") return;
+    if (pickerActive) {
+      pendingPickerRef.current = false;
+      setPickerActive(false);
+      postPickerModeToIframe(false);
+      return;
+    }
+
+    if (bridgeVersion >= 2) {
+      setPickerActive(true);
+      postPickerModeToIframe(true);
+      return;
+    }
+
+    if (!sandboxId || syncingBridge) return;
+    setSyncingBridge(true);
+    try {
+      const res = await fetch("/api/sandbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "sync-bridge", sandboxId }),
+      });
+      if (res.ok) {
+        pendingPickerRef.current = true;
+        setIframeKey((k) => k + 1);
+        showToast("Activating Visual Click-to-Edit picker...");
+      } else {
+        showToast("Could not activate visual picker — try reloading preview.");
+      }
+    } catch {
+      showToast("Network error activating visual picker.");
+    } finally {
+      setSyncingBridge(false);
+    }
+  }, [
+    bridgeVersion,
+    pickerActive,
+    postPickerModeToIframe,
+    previewUrl,
+    sandboxId,
+    sandboxState,
+    showToast,
+    syncingBridge,
+  ]);
+
+  // Capture live client-side errors AND visual element-picker events from the preview iframe bridge
   useEffect(() => {
     function handlePreviewMessage(event: MessageEvent) {
       const payload = event.data as
         | {
             source?: string;
+            version?: number;
+            element?: SelectedPreviewElement;
             summary?: string;
             details?: string;
             httpStatus?: number;
             fingerprint?: string;
           }
         | undefined;
-      if (!payload || payload.source !== "appforge-preview-error") return;
+      if (!payload || typeof payload.source !== "string") return;
 
       if (previewUrl) {
         try {
@@ -259,6 +331,36 @@ export function WorkspaceIDE({
           // Ignore malformed previewUrl
         }
       }
+
+      if (payload.source === "appforge-bridge-ready") {
+        const ver = typeof payload.version === "number" ? payload.version : 1;
+        setBridgeVersion(ver);
+        if (ver >= 2 && pendingPickerRef.current) {
+          pendingPickerRef.current = false;
+          setPickerActive(true);
+          postPickerModeToIframe(true);
+        }
+        return;
+      }
+
+      if (payload.source === "appforge-preview-picker-cancelled") {
+        pendingPickerRef.current = false;
+        setPickerActive(false);
+        return;
+      }
+
+      if (payload.source === "appforge-preview-element" && payload.element) {
+        pendingPickerRef.current = false;
+        setPickerActive(false);
+        setSelectedElement(payload.element);
+        setTimeout(() => chatInputRef.current?.focus(), 40);
+        showToast(
+          `Selected <${payload.element.tagName}> — describe your change or pick a 1-click tweak.`
+        );
+        return;
+      }
+
+      if (payload.source !== "appforge-preview-error") return;
 
       if (isStreaming) return;
       const summary = String(payload.summary || "Client runtime error").slice(
@@ -284,7 +386,7 @@ export function WorkspaceIDE({
 
     window.addEventListener("message", handlePreviewMessage);
     return () => window.removeEventListener("message", handlePreviewMessage);
-  }, [appendLog, isStreaming, previewUrl]);
+  }, [appendLog, isStreaming, postPickerModeToIframe, previewUrl, showToast]);
 
   // Keep the interview panel scrolled to the top when questions appear;
   // only auto-scroll to bottom once chat messages start streaming.
@@ -1255,15 +1357,20 @@ Must include:
     e.preventDefault();
     const trimmed = input.trim();
     if ((!trimmed && attachedImages.length === 0) || isStreaming) return;
-    const text =
+    const rawText =
       trimmed ||
       "Update the UI to closely match the attached reference screenshot.";
+    const activeEl = selectedElement;
+    const text = activeEl
+      ? buildElementTargetedPrompt(activeEl, rawText)
+      : rawText;
     const imgs = attachedImages.length > 0 ? [...attachedImages] : undefined;
     setInput("");
     setAttachedImages([]);
+    if (activeEl) setSelectedElement(null);
     await sendMessageToAgent(
       text,
-      messages.length === 0 ? "scaffold" : "edit",
+      activeEl ? "edit" : messages.length === 0 ? "scaffold" : "edit",
       imgs
     );
   }
@@ -1856,6 +1963,22 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
               </div>
             )}
 
+            {selectedElement && (
+              <SelectedElementChip
+                element={selectedElement}
+                disabled={isStreaming}
+                onQuickEdit={(instruction) => {
+                  const target = selectedElement;
+                  setSelectedElement(null);
+                  void sendMessageToAgent(
+                    buildElementTargetedPrompt(target, instruction),
+                    "edit"
+                  );
+                }}
+                onClear={() => setSelectedElement(null)}
+              />
+            )}
+
             <div className="mb-2 flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <button
@@ -1904,7 +2027,15 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
                     handleChatSubmit(e);
                   }
                 }}
-                placeholder="Ask to add a feature, tweak UI, or paste a screenshot..."
+                placeholder={
+                  selectedElement
+                    ? `Describe how to edit <${selectedElement.tagName}>${
+                        selectedElement.text
+                          ? ` "${selectedElement.text.slice(0, 24)}"`
+                          : ""
+                      }...`
+                    : "Ask to add a feature, tweak UI, or paste a screenshot..."
+                }
                 className="flex-1 resize-none rounded-xl border border-border bg-surface px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-accent focus:outline-none"
               />
               {isStreaming ? (
@@ -1974,6 +2105,26 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
               <div className="flex items-center gap-1">
                 {sandboxId && (
                   <>
+                    <button
+                      type="button"
+                      disabled={!previewUrl || sandboxState !== "ready" || syncingBridge}
+                      onClick={() => void handleToggleElementPicker()}
+                      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition disabled:opacity-50 ${
+                        pickerActive
+                          ? "border-indigo-400 bg-indigo-600 text-white shadow-sm shadow-indigo-500/40"
+                          : "border-border bg-surface text-slate-300 hover:border-indigo-500/60 hover:text-white"
+                      }`}
+                      title="Click any button, card, or section in Live Preview to edit it directly with AI"
+                    >
+                      {syncingBridge ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <MousePointerClick className="h-3.5 w-3.5" />
+                      )}
+                      <span className="hidden sm:inline">
+                        {pickerActive ? "Selecting..." : "Select Element"}
+                      </span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => setIframeKey((k) => k + 1)}
@@ -2153,14 +2304,40 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
                   </div>
                 )}
 
+                {/* Active Visual Element Picker Hint */}
+                {pickerActive && (
+                  <div className="flex items-center justify-between gap-2 border-b border-indigo-500/40 bg-indigo-600/20 px-3.5 py-1.5 text-[11px] text-indigo-100">
+                    <span className="flex items-center gap-1.5">
+                      <MousePointerClick className="h-3.5 w-3.5 text-indigo-300" />
+                      Hover &amp; click any element in the preview to edit it with AI
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleElementPicker()}
+                      className="rounded border border-indigo-400/40 bg-indigo-500/20 px-2 py-0.5 text-[10px] font-medium text-indigo-100 hover:bg-indigo-500/40"
+                    >
+                      Cancel (Esc)
+                    </button>
+                  </div>
+                )}
+
                 {/* Live iframe or Status View */}
                 {previewUrl && sandboxState === "ready" ? (
                   <iframe
+                    ref={previewIframeRef}
                     key={iframeKey}
                     src={previewUrl}
                     title="Live E2B App Preview"
                     className="h-full w-full flex-1 bg-white"
                     onLoad={() => {
+                      try {
+                        previewIframeRef.current?.contentWindow?.postMessage(
+                          { source: "appforge-studio", type: "ping-bridge" },
+                          "*"
+                        );
+                      } catch {
+                        // Ignore cross-origin ping error
+                      }
                       if (sandboxId && !isStreaming) {
                         setTimeout(() => {
                           void checkRuntimeError(sandboxId, { silent: true });

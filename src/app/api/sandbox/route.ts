@@ -19,6 +19,10 @@ import {
   writeAppFile,
 } from "@/lib/sandbox/e2b";
 import { saveProjectSnapshot } from "@/lib/sandbox/snapshot";
+import {
+  APPFORGE_BRIDGE_SCRIPT_CONTENT,
+  APPFORGE_BRIDGE_SCRIPT_PATH,
+} from "@/lib/sandbox/starter-template";
 import { getProjectEnvMap, syncEnvVarsToSandbox } from "@/lib/env/project-env";
 import {
   requireAuthenticatedUser,
@@ -92,6 +96,10 @@ const sandboxActionSchema = z.discriminatedUnion("action", [
     action: z.literal("restart"),
     sandboxId: z.string().min(1),
   }),
+  z.object({
+    action: z.literal("sync-bridge"),
+    sandboxId: z.string().min(1),
+  }),
 ]);
 
 export async function POST(request: Request) {
@@ -159,6 +167,17 @@ export async function POST(request: Request) {
         safeSandboxId,
         resolvedSnapshotKey
       );
+
+      // Ensure latest preview bridge (error capture + visual click-to-edit picker) is present
+      try {
+        await writeAppFile(
+          session.sandbox,
+          APPFORGE_BRIDGE_SCRIPT_PATH,
+          APPFORGE_BRIDGE_SCRIPT_CONTENT
+        );
+      } catch {
+        // Non-fatal
+      }
 
       // Sync built-in AI proxy credentials + any saved per-app env vars into the booted sandbox
       try {
@@ -400,6 +419,29 @@ export async function POST(request: Request) {
         previewUrl: session.previewUrl,
         logs,
       });
+    }
+
+    if (input.action === "sync-bridge") {
+      await writeAppFile(
+        session.sandbox,
+        APPFORGE_BRIDGE_SCRIPT_PATH,
+        APPFORGE_BRIDGE_SCRIPT_CONTENT
+      );
+      let layoutUpdated = false;
+      try {
+        const layout = await readAppFile(session.sandbox, "src/app/layout.tsx");
+        if (!layout.includes("__appforge-bridge.js") && layout.includes("</body>")) {
+          const nextLayout = layout.replace(
+            "</body>",
+            '        <script src="/__appforge-bridge.js" async />\n      </body>'
+          );
+          await writeAppFile(session.sandbox, "src/app/layout.tsx", nextLayout);
+          layoutUpdated = true;
+        }
+      } catch {
+        // Non-fatal if custom layout path
+      }
+      return NextResponse.json({ ok: true, layoutUpdated });
     }
 
     return NextResponse.json({ error: "Unsupported action" }, { status: 400 });
