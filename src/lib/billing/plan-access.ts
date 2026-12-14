@@ -1,0 +1,63 @@
+import { getAdminAccess } from "@/lib/admin/auth";
+import { createServerSupabaseClient } from "@/lib/supabase/server";
+
+export type UserPlanTier = "free" | "hosting" | "pro";
+
+export interface UserPlanAccess {
+  userId: string | null;
+  plan: UserPlanTier;
+  isAdmin: boolean;
+  canExportCode: boolean;
+}
+
+export const PRO_EXPORT_GATE_MESSAGE =
+  "Exporting source code (ZIP, GitHub Push, and Expo Play Store / iOS packages) is a Pro Studio feature. Upgrade to Pro ($19/mo) on /billing to unlock full code ownership.";
+
+/**
+ * Resolves the current user's subscription tier and export permission.
+ * Pro subscribers and platform admins (owner) can export ZIP, push to GitHub, and export Expo store packages.
+ */
+export async function getUserPlanAccess(): Promise<UserPlanAccess> {
+  const supabase = await createServerSupabaseClient();
+  if (!supabase) {
+    // Local dev without Supabase configured
+    return {
+      userId: null,
+      plan: "free",
+      isAdmin: true,
+      canExportCode: true,
+    };
+  }
+
+  const [{ data: authData }, adminAccess] = await Promise.all([
+    supabase.auth.getUser(),
+    getAdminAccess(),
+  ]);
+
+  const user = authData.user;
+  if (!user) {
+    return {
+      userId: null,
+      plan: "free",
+      isAdmin: false,
+      canExportCode: false,
+    };
+  }
+
+  const { data: profile } = await supabase
+    .from("profiles")
+    .select("plan")
+    .eq("id", user.id)
+    .single();
+
+  const rawPlan = profile?.plan ?? "free";
+  const plan: UserPlanTier =
+    rawPlan === "pro" || rawPlan === "hosting" ? rawPlan : "free";
+
+  return {
+    userId: user.id,
+    plan,
+    isAdmin: adminAccess.isAdmin,
+    canExportCode: plan === "pro" || adminAccess.isAdmin,
+  };
+}

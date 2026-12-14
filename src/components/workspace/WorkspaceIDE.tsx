@@ -23,6 +23,7 @@ import {
   ImagePlus,
   KeyRound,
   Loader2,
+  Lock,
   Monitor,
   RefreshCw,
   Rocket,
@@ -69,6 +70,7 @@ interface WorkspaceIDEProps {
   initialDeploymentId?: string | null;
   initialVercelProjectName?: string | null;
   initialAppType?: AppBuildType;
+  canExportCode?: boolean;
   e2bEnabled: boolean;
   vercelEnabled: boolean;
 }
@@ -97,6 +99,7 @@ export function WorkspaceIDE({
   initialDeploymentId = null,
   initialVercelProjectName = null,
   initialAppType = "web-app",
+  canExportCode = false,
   e2bEnabled,
   vercelEnabled,
 }: WorkspaceIDEProps) {
@@ -147,6 +150,7 @@ export function WorkspaceIDE({
   const [envVarCount, setEnvVarCount] = useState(0);
   const [showGitHubModal, setShowGitHubModal] = useState(false);
   const [showExpoModal, setShowExpoModal] = useState(false);
+  const [proGateFeature, setProGateFeature] = useState<string | null>(null);
 
   // Phase 4: 1-Vercel-Project-per-User deployment state
   const [showDeployMenu, setShowDeployMenu] = useState(false);
@@ -1368,39 +1372,94 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
           <button
             type="button"
             disabled={!sandboxId || exportingZip}
-            onClick={handleExportZip}
+            onClick={() => {
+              if (!canExportCode) {
+                setProGateFeature("Export Source Code (ZIP)");
+                return;
+              }
+              void handleExportZip();
+            }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-slate-300 transition hover:border-slate-500 hover:text-white disabled:opacity-50"
-            title="Download full Next.js + Prisma source code as ZIP"
+            title={
+              canExportCode
+                ? "Download full Next.js + Prisma source code as ZIP"
+                : "Pro Studio feature — upgrade on /billing to export ZIP"
+            }
           >
             {exportingZip ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : !canExportCode ? (
+              <Lock className="h-3.5 w-3.5 text-amber-400" />
             ) : (
               <Download className="h-3.5 w-3.5" />
             )}
             <span className="hidden sm:inline">Export ZIP</span>
+            {!canExportCode && (
+              <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[9px] font-semibold uppercase text-amber-300">
+                PRO
+              </span>
+            )}
           </button>
 
           {/* 1-Click Push to GitHub */}
           <button
             type="button"
             disabled={!sandboxId}
-            onClick={() => setShowGitHubModal(true)}
+            onClick={() => {
+              if (!canExportCode) {
+                setProGateFeature("1-Click Push to GitHub");
+                return;
+              }
+              setShowGitHubModal(true);
+            }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-slate-300 transition hover:border-slate-500 hover:text-white disabled:opacity-50"
-            title="Push generated app to a new or existing GitHub repository"
+            title={
+              canExportCode
+                ? "Push generated app to a new or existing GitHub repository"
+                : "Pro Studio feature — upgrade on /billing to push to GitHub"
+            }
           >
-            <GitBranch className="h-3.5 w-3.5 text-sky-400" />
+            {!canExportCode ? (
+              <Lock className="h-3.5 w-3.5 text-amber-400" />
+            ) : (
+              <GitBranch className="h-3.5 w-3.5 text-sky-400" />
+            )}
             <span className="hidden md:inline">GitHub</span>
+            {!canExportCode && (
+              <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[9px] font-semibold uppercase text-amber-300">
+                PRO
+              </span>
+            )}
           </button>
 
           {/* Expo Mobile Store Export (Play Store & iOS App Store) */}
           <button
             type="button"
-            onClick={() => setShowExpoModal(true)}
+            onClick={() => {
+              if (!canExportCode) {
+                setProGateFeature("Expo Play Store & iOS App Store Export");
+                return;
+              }
+              setShowExpoModal(true);
+            }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-slate-300 transition hover:border-emerald-500/60 hover:text-white"
-            title="Download or push Expo EAS project for Google Play Store & Apple App Store"
+            title={
+              canExportCode
+                ? "Download or push Expo EAS project for Google Play Store & Apple App Store"
+                : "Pro Studio feature — upgrade on /billing to export for Play Store & iOS"
+            }
           >
-            <Smartphone className="h-3.5 w-3.5 text-emerald-400" />
+            {!canExportCode ? (
+              <Lock className="h-3.5 w-3.5 text-amber-400" />
+            ) : (
+              <Smartphone className="h-3.5 w-3.5 text-emerald-400" />
+            )}
             <span className="hidden lg:inline">Expo iOS/Android</span>
+            {!canExportCode && (
+              <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[9px] font-semibold uppercase text-amber-300">
+                PRO
+              </span>
+            )}
           </button>
 
           {/* Phase 4: 1-Vercel-Project-per-User Deploy */}
@@ -1617,8 +1676,20 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
         onFixError={() => void handleAutoFixRuntimeError()}
         onOpenSecrets={() => setShowEnvModal(true)}
         onOpenDeploy={() => setShowDeployMenu(true)}
-        onOpenGitHub={() => setShowGitHubModal(true)}
-        onOpenExpo={() => setShowExpoModal(true)}
+        onOpenGitHub={() => {
+          if (!canExportCode) {
+            setProGateFeature("1-Click Push to GitHub");
+            return;
+          }
+          setShowGitHubModal(true);
+        }}
+        onOpenExpo={() => {
+          if (!canExportCode) {
+            setProGateFeature("Expo Play Store & iOS App Store Export");
+            return;
+          }
+          setShowExpoModal(true);
+        }}
         onFocusChat={() => chatInputRef.current?.focus()}
       />
 
@@ -1900,7 +1971,15 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
                         </a>
                         <button
                           type="button"
-                          onClick={() => setShowExpoModal(true)}
+                          onClick={() => {
+                            if (!canExportCode) {
+                              setProGateFeature(
+                                "Expo Play Store & iOS App Store Export"
+                              );
+                              return;
+                            }
+                            setShowExpoModal(true);
+                          }}
                           className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
                         >
                           <Smartphone className="h-3 w-3" />
@@ -1908,7 +1987,13 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
                         </button>
                         <button
                           type="button"
-                          onClick={() => setShowGitHubModal(true)}
+                          onClick={() => {
+                            if (!canExportCode) {
+                              setProGateFeature("1-Click Push to GitHub");
+                              return;
+                            }
+                            setShowGitHubModal(true);
+                          }}
                           className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1 text-[11px] text-slate-200 hover:border-slate-500"
                         >
                           <GitBranch className="h-3 w-3 text-sky-400" />
@@ -2816,6 +2901,83 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
           showToast(msg);
         }}
       />
+
+      {/* Pro Feature Upgrade Modal (Export ZIP / GitHub / Expo) */}
+      {proGateFeature && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setProGateFeature(null);
+          }}
+        >
+          <div className="w-full max-w-md rounded-2xl border border-indigo-500/40 bg-panel p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/15 text-amber-300">
+                  <Lock className="h-4 w-4" />
+                </div>
+                <div>
+                  <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-300">
+                    Pro Studio Feature
+                  </span>
+                  <h2 className="mt-1 text-base font-semibold text-white">
+                    Unlock {proGateFeature}
+                  </h2>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProGateFeature(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-surface hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="mt-3 text-xs leading-relaxed text-slate-300">
+              Free &amp; Hosting plans include live cloud preview and hosting.
+              Upgrade to <strong className="text-white">Pro Studio ($19/mo)</strong>{" "}
+              for full source code ownership &amp; app-store builds:
+            </p>
+
+            <ul className="mt-3 space-y-1.5 text-xs text-slate-300">
+              <li className="flex items-center gap-2">
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                Download full Next.js + Prisma source ZIP
+              </li>
+              <li className="flex items-center gap-2">
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                1-Click Push generated apps to GitHub
+              </li>
+              <li className="flex items-center gap-2">
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                Expo Play Store (.aab) &amp; iOS App Store (.ipa) Export
+              </li>
+              <li className="flex items-center gap-2">
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                30,000 monthly build credits + permanent hosting
+              </li>
+            </ul>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setProGateFeature(null)}
+                className="rounded-lg border border-border bg-surface px-3.5 py-2 text-xs text-slate-300 hover:text-white"
+              >
+                Maybe Later
+              </button>
+              <Link
+                href="/billing"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-500"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                View Plans on /billing
+              </Link>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Toast Notification */}
       {toast && (

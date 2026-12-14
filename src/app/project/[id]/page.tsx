@@ -1,5 +1,6 @@
 import { WorkspaceIDE } from "@/components/workspace/WorkspaceIDE";
 import { VALID_APP_TYPES, type AppBuildType } from "@/lib/app-types";
+import { getUserPlanAccess } from "@/lib/billing/plan-access";
 import { isVercelConfigured } from "@/lib/deploy/vercel";
 import { isE2BConfigured } from "@/lib/sandbox/e2b";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
@@ -126,6 +127,8 @@ export default async function ProjectPage({
         .replace(/[^\w\s-]/g, "") || "New Web App";
   }
 
+  const planAccess = await getUserPlanAccess();
+
   return (
     <WorkspaceIDE
       projectId={id}
@@ -140,6 +143,7 @@ export default async function ProjectPage({
       initialDeploymentId={initialDeploymentId}
       initialVercelProjectName={initialVercelProjectName}
       initialAppType={appType}
+      canExportCode={planAccess.canExportCode}
       e2bEnabled={isE2BConfigured()}
       vercelEnabled={isVercelConfigured()}
     />

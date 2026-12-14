@@ -1,6 +1,7 @@
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 
 export const PRO_MONTHLY_CREDITS = 30_000;
+export const HOSTING_MONTHLY_CREDITS = 3_000;
 export const FREE_STARTER_CREDITS = 5_000;
 
 export function calculateCreditsFromTokens(
@@ -158,6 +159,7 @@ export async function deductCredits(params: {
 
 export async function upgradeUserToPro(params: {
   userId: string;
+  plan?: "hosting" | "pro";
   stripeCustomerId?: string | null;
   stripeSubscriptionId?: string | null;
   creditsToGrant?: number;
@@ -165,12 +167,17 @@ export async function upgradeUserToPro(params: {
   const admin = createAdminSupabaseClient();
   if (!admin) return;
 
-  const grant = params.creditsToGrant ?? PRO_MONTHLY_CREDITS;
+  const targetPlan = params.plan === "hosting" ? "hosting" : "pro";
+  const grant =
+    params.creditsToGrant ??
+    (targetPlan === "hosting" ? HOSTING_MONTHLY_CREDITS : PRO_MONTHLY_CREDITS);
+  const reason =
+    targetPlan === "hosting" ? "stripe_hosting_plan" : "stripe_pro_plan";
 
-  await admin
+  const { error: planErr } = await admin
     .from("profiles")
     .update({
-      plan: "pro",
+      plan: targetPlan,
       stripe_customer_id: params.stripeCustomerId ?? undefined,
       stripe_subscription_id: params.stripeSubscriptionId ?? undefined,
       subscription_status: "active",
@@ -178,10 +185,24 @@ export async function upgradeUserToPro(params: {
     })
     .eq("id", params.userId);
 
+  // If migration 004 hasn't widened the CHECK constraint yet, fall back to 'pro' so paid user isn't left on 'free'
+  if (planErr && targetPlan === "hosting") {
+    await admin
+      .from("profiles")
+      .update({
+        plan: "pro",
+        stripe_customer_id: params.stripeCustomerId ?? undefined,
+        stripe_subscription_id: params.stripeSubscriptionId ?? undefined,
+        subscription_status: "active",
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", params.userId);
+  }
+
   const { error: rpcErr } = await admin.rpc("grant_user_credits", {
     p_user_id: params.userId,
     p_credits: grant,
-    p_reason: "stripe_pro_plan",
+    p_reason: reason,
   });
 
   if (rpcErr) {
@@ -198,7 +219,7 @@ export async function upgradeUserToPro(params: {
       user_id: params.userId,
       project_id: null,
       provider: "billing",
-      model: "stripe_pro_plan",
+      model: reason,
       input_tokens: 0,
       output_tokens: 0,
       credits_delta: grant,

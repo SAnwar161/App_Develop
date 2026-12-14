@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import {
+  getUserPlanAccess,
+  PRO_EXPORT_GATE_MESSAGE,
+} from "@/lib/billing/plan-access";
 import { loadProjectEncryptedEnvVars } from "@/lib/env/project-env";
 import {
   collectSandboxFilesForGitHub,
@@ -61,6 +65,14 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const access = await getUserPlanAccess();
+  if (!access.canExportCode) {
+    return NextResponse.json(
+      { error: PRO_EXPORT_GATE_MESSAGE, code: "PRO_REQUIRED" },
+      { status: 403 }
+    );
+  }
+
   if (!isE2BConfigured()) {
     return NextResponse.json(
       { error: "E2B_API_KEY is not configured." },

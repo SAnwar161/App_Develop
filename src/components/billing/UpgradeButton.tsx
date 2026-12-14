@@ -1,20 +1,25 @@
 "use client";
 
 import { useState } from "react";
-import { ExternalLink, Loader2, Sparkles } from "lucide-react";
+import { ExternalLink, Loader2, Server, Sparkles } from "lucide-react";
 
 interface UpgradeButtonProps {
-  isPro: boolean;
+  tier: "hosting" | "pro";
+  currentPlan: string;
   stripeConfigured: boolean;
 }
 
 export function UpgradeButton({
-  isPro,
+  tier,
+  currentPlan,
   stripeConfigured,
 }: UpgradeButtonProps) {
   const [loading, setLoading] = useState(false);
   const [portalLoading, setPortalLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const isCurrentTier = currentPlan === tier;
+  const isProViewingHosting = tier === "hosting" && currentPlan === "pro";
 
   async function handleOpenPortal() {
     setPortalLoading(true);
@@ -32,11 +37,39 @@ export function UpgradeButton({
     }
   }
 
-  if (isPro) {
+  async function handleSubscribe() {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/billing/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tier }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.url) {
+        throw new Error(data.error || "Unable to start Stripe checkout.");
+      }
+      window.location.href = data.url;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Checkout failed.");
+      setLoading(false);
+    }
+  }
+
+  if (isProViewingHosting) {
+    return (
+      <div className="rounded-xl border border-border bg-surface py-2.5 text-center text-xs text-slate-400">
+        Included in Pro Studio
+      </div>
+    );
+  }
+
+  if (isCurrentTier) {
     return (
       <div className="space-y-2">
         <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 py-2 text-center text-xs font-semibold text-emerald-300">
-          Active Pro Plan
+          {tier === "pro" ? "Active Pro Studio Plan" : "Active Hosting Plan"}
         </div>
         <button
           type="button"
@@ -56,38 +89,34 @@ export function UpgradeButton({
     );
   }
 
-  async function handleUpgrade() {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/billing/checkout", { method: "POST" });
-      const data = await res.json();
-      if (!res.ok || !data.url) {
-        throw new Error(data.error || "Unable to start Stripe checkout.");
-      }
-      window.location.href = data.url;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Checkout failed.");
-      setLoading(false);
-    }
-  }
+  const isProCard = tier === "pro";
 
   return (
     <div>
       <button
         type="button"
-        onClick={handleUpgrade}
+        onClick={handleSubscribe}
         disabled={loading}
-        className="flex w-full items-center justify-center gap-2 rounded-xl bg-accent py-2.5 text-sm font-semibold text-white transition hover:bg-accent-hover disabled:opacity-60"
+        className={`flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold text-white transition disabled:opacity-60 ${
+          isProCard
+            ? "bg-accent hover:bg-accent-hover"
+            : "border border-emerald-500/50 bg-emerald-600/90 hover:bg-emerald-500"
+        }`}
       >
         {loading ? (
           <Loader2 className="h-4 w-4 animate-spin" />
-        ) : (
+        ) : isProCard ? (
           <Sparkles className="h-4 w-4" />
+        ) : (
+          <Server className="h-4 w-4" />
         )}
-        {stripeConfigured
-          ? "Upgrade to Pro — $19/mo"
-          : "Upgrade to Pro (Add Stripe Key)"}
+        {isProCard
+          ? stripeConfigured
+            ? "Upgrade to Pro — $19/mo"
+            : "Upgrade to Pro (Add Stripe Key)"
+          : stripeConfigured
+            ? "Keep Apps Live — $9/mo"
+            : "Start Hosting Plan (Add Stripe Key)"}
       </button>
       {error && <p className="mt-2 text-xs text-rose-400">{error}</p>}
     </div>

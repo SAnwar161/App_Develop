@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import {
+  HOSTING_MONTHLY_CREDITS,
   PRO_MONTHLY_CREDITS,
   upgradeUserToPro,
 } from "@/lib/billing/credits";
@@ -68,12 +69,18 @@ export async function POST(request: Request) {
       metadata.userId || (typeof obj.client_reference_id === "string" ? obj.client_reference_id : null);
 
     if (userId) {
+      const targetPlan: "hosting" | "pro" =
+        metadata.plan === "hosting" ? "hosting" : "pro";
       await upgradeUserToPro({
         userId,
+        plan: targetPlan,
         stripeCustomerId: typeof obj.customer === "string" ? obj.customer : null,
         stripeSubscriptionId:
           typeof obj.subscription === "string" ? obj.subscription : null,
-        creditsToGrant: PRO_MONTHLY_CREDITS,
+        creditsToGrant:
+          targetPlan === "hosting"
+            ? HOSTING_MONTHLY_CREDITS
+            : PRO_MONTHLY_CREDITS,
       });
     }
   } else if (eventType === "customer.subscription.deleted") {

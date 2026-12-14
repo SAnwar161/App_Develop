@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 import {
+  getUserPlanAccess,
+  PRO_EXPORT_GATE_MESSAGE,
+} from "@/lib/billing/plan-access";
+import {
   connectExistingSandbox,
   createProjectZipBuffer,
   isE2BConfigured,
@@ -8,6 +12,14 @@ import {
 export const maxDuration = 60;
 
 export async function GET(request: Request) {
+  const access = await getUserPlanAccess();
+  if (!access.canExportCode) {
+    return NextResponse.json(
+      { error: PRO_EXPORT_GATE_MESSAGE, code: "PRO_REQUIRED" },
+      { status: 403 }
+    );
+  }
+
   if (!isE2BConfigured()) {
     return NextResponse.json(
       { error: "E2B_API_KEY is not configured." },

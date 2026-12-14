@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
+  getUserPlanAccess,
+  PRO_EXPORT_GATE_MESSAGE,
+} from "@/lib/billing/plan-access";
+import {
   generateExpoStoreProject,
   sanitizeExpoSlug,
 } from "@/lib/expo/generator";
@@ -27,6 +31,14 @@ const expoExportSchema = z.object({
 });
 
 export async function POST(request: Request) {
+  const access = await getUserPlanAccess();
+  if (!access.canExportCode) {
+    return NextResponse.json(
+      { error: PRO_EXPORT_GATE_MESSAGE, code: "PRO_REQUIRED" },
+      { status: 403 }
+    );
+  }
+
   try {
     const body = await request.json();
     const parsed = expoExportSchema.safeParse(body);
