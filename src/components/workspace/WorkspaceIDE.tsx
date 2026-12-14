@@ -1149,13 +1149,16 @@ export function WorkspaceIDE({
           .map((q) => `- ${q.question} -> ${answers[q.id] || q.options[0]}`)
           .join("\n");
 
-    const promptText = `Build this full-stack Next.js + Tailwind + Prisma app inside /home/user/app:
+    const promptText = `Build a complete, flagship, immediately testable WOW-factor ${appTypePreset.label} inside /home/user/app:
 "${initialPrompt}"
 
 Requirements from interview:
 ${summaryLines}
 
-Please write the Prisma schema (if needed), push it to SQLite, create working API routes and a polished interactive UI in src/app/page.tsx, and verify with \`npx tsc --noEmit\`.`;
+Must include:
+- Clean Prisma SQLite schema (use ONLY // comments, no /* */ block comments) + full CRUD API routes that auto-seed 10–15 rich, domain-authentic sample records across multiple categories/decks on first load.
+- Modular interactive client UI components (src/components/...) rendered on src/app/page.tsx where EVERY tab, button, modal/bottom-sheet, search/filter, visual SVG chart/progress ring, and interactive workflow works end-to-end with instant optimistic feedback and toast notifications (ZERO dummy or "coming soon" placeholders).
+- Verify cleanly with \`npx tsc --noEmit\`.`;
 
     const imgs = initialImages.length > 0 ? [...initialImages] : undefined;
     if (imgs) {
@@ -2069,13 +2072,13 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
                 type="button"
                 onClick={() =>
                   sendMessageToAgent(
-                    `Polish the visual design, spacing, responsive layout, and interactive states of the dashboard UI.`,
-                    "edit"
+                    `Upgrade this app to a flagship WOW-factor interactive MVP: replace any thin or placeholder sections with rich working workflows, animated SVG progress rings/charts, smooth create/edit modals or bottom sheets, 10+ realistic auto-seeded sample records, tactile micro-interactions, and toast notifications wired to Prisma SQLite.`,
+                    "scaffold"
                   )
                 }
-                className="rounded-lg border border-border bg-surface px-2.5 py-1 text-[11px] text-slate-300 transition hover:border-slate-500 hover:text-white"
+                className="rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-1 text-[11px] font-medium text-indigo-200 transition hover:bg-indigo-500/20 hover:text-white"
               >
-                Polish UI
+                Upgrade to WOW UI
               </button>
             </div>
           )}

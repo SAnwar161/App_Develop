@@ -131,8 +131,8 @@ export function resolveModel(
         break;
       case "scaffold":
       default:
-        // Prefer ultra-fast Groq Pro (openai/gpt-oss-120b, ~700ms) when configured; falls back to Gemini automatically
-        target = hasGrok ? "grok-pro" : "gemini-pro";
+        // Prefer high-output Gemini Pro (16k tokens) first for rich, complete, WOW-factor MVPs; fails over to Groq automatically
+        target = hasGemini ? "gemini-pro" : "grok-pro";
         break;
     }
   } else {

@@ -122,6 +122,66 @@ async function isStarterPageStillUnchanged(sandbox: Sandbox): Promise<boolean> {
   }
 }
 
+/**
+ * Evaluates whether a newly scaffolded app's UI is too thin, static, or contains placeholder text
+ * so the orchestrator can automatically run a WOW-factor enhancement pass before showing the preview.
+ */
+async function assessMvpRichness(sandbox: Sandbox): Promise<{
+  needsUpgrade: boolean;
+  reasons: string[];
+}> {
+  const reasons: string[] = [];
+  try {
+    const allFiles = await listAppFiles(sandbox);
+    const uiFiles = allFiles.filter(
+      (f) =>
+        f === "src/app/page.tsx" ||
+        (f.startsWith("src/components/") &&
+          (f.endsWith(".tsx") || f.endsWith(".ts")))
+    );
+
+    let combinedUi = "";
+    for (const f of uiFiles.slice(0, 6)) {
+      try {
+        combinedUi += `\n${await readAppFile(sandbox, f)}`;
+      } catch {
+        // Ignore unreadable file
+      }
+    }
+
+    if (combinedUi.length < 4500) {
+      reasons.push(
+        `UI code is very thin (${combinedUi.length} chars) — expand it into a rich, multi-view, visually polished interactive experience with SVG progress rings/charts, bottom sheets/modals, and full CRUD.`
+      );
+    }
+
+    if (/\b(coming soon|placeholder|todo:|not implemented yet)\b/i.test(combinedUi)) {
+      reasons.push(
+        `Found placeholder/dummy text ("coming soon" / "placeholder" / "TODO") — replace EVERY placeholder with real working interactive UI wired to API routes.`
+      );
+    }
+
+    if (!combinedUi.includes("fetch(")) {
+      reasons.push(
+        "UI does not call any /api/ endpoints with fetch() — wire live GET/POST/PATCH/DELETE calls to Prisma SQLite so all changes persist."
+      );
+    }
+
+    if (!/onClick=|onSubmit=/.test(combinedUi)) {
+      reasons.push(
+        "UI lacks interactive button/form handlers — add rich clickable controls, filters, create/edit forms, and live interactive feedback."
+      );
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  return {
+    needsUpgrade: reasons.length > 0,
+    reasons,
+  };
+}
+
 function buildModelMessages(
   messages: Array<{ role: "user" | "assistant" | "system"; content: string }>,
   images?: string[]
@@ -192,8 +252,8 @@ async function generateWithFailover(params: {
     }
 
     try {
-      // Keep maxOutputTokens inside Groq Free Tier's 8,000 TPM cap while giving Gemini full 16k output
-      const maxOutputTokens = candidate.provider === "groq" ? 4500 : 16384;
+      // Give Groq plenty of room (6.5k) for rich multi-view UIs and Gemini full 16k output
+      const maxOutputTokens = candidate.provider === "groq" ? 6500 : 16384;
       const modelMessages = buildModelMessages(
         params.messages,
         candidate.provider === "gemini" ? params.images : undefined
@@ -587,10 +647,16 @@ export async function POST(request: Request) {
 
             const parsedOut = await applyParsedOutput(genResult.text);
             const stillStarterPage = await isStarterPageStillUnchanged(sandbox);
+            const richness =
+              task === "scaffold" && pass === 1 && filesChanged && !stillStarterPage
+                ? await assessMvpRichness(sandbox)
+                : { needsUpgrade: false, reasons: [] };
+
             const needsContinuation =
               genResult.finishReason === "length" ||
               parsedOut.hasIncompleteTag ||
-              (filesChanged && stillStarterPage);
+              (filesChanged && stillStarterPage) ||
+              richness.needsUpgrade;
 
             if (!needsContinuation || pass === 3) {
               break;
@@ -603,8 +669,12 @@ export async function POST(request: Request) {
               ? `File \`${parsedOut.incompletePath}\` was cut off mid-output.`
               : "";
             const pageHint = stillStarterPage
-              ? "`src/app/page.tsx` is still the starter splash page — you MUST write `src/app/page.tsx` and its client UI component now so the working app renders on `/`!"
+              ? "`src/app/page.tsx` is still the starter splash page — you MUST write `src/app/page.tsx` and rich interactive client components now so the working app renders on `/`!"
               : "";
+            const richnessHint =
+              richness.needsUpgrade && richness.reasons.length > 0
+                ? `QUALITY GATE — Upgrade this MVP from basic to WOW-factor:\n${richness.reasons.map((r) => `- ${r}`).join("\n")}\nMake sure every tab, button, form, modal, chart/progress ring, and seeded demo dataset is rich and 100% functional to test immediately.`
+                : "";
 
             passMessages = [
               ...conversationHistory,
@@ -613,7 +683,8 @@ export async function POST(request: Request) {
                 content: `You already wrote these files: ${writtenList || "none"}.
 ${missingHint}
 ${pageHint}
-Do NOT rewrite files that are already complete. Output ONLY the remaining/missing \`<appforge_file path="...">...</appforge_file>\` blocks to finish the working app, plus a brief 2-sentence summary.`,
+${richnessHint}
+Do NOT rewrite files that are already complete unless upgrading them for the quality gate. Output ONLY the \`<appforge_file path="...">...</appforge_file>\` blocks needed to deliver an impressive, complete, immediately testable MVP, plus a brief 2-sentence summary.`,
               },
             ];
           }
@@ -768,21 +839,30 @@ Do NOT rewrite files that are already complete. Output ONLY the remaining/missin
             } else {
               const probe = await safeRunCommand(
                 sandbox,
-                `curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:3000 || echo "000"`,
+                `curl -s --max-time 4 -o /dev/null -w "%{http_code}" http://127.0.0.1:3000/ 2>/dev/null || true`,
                 { cwd: "/home/user", timeoutMs: 10_000 }
               );
-              if (probe.stdout.trim() === "000") {
+              const probeCode = probe.stdout.trim();
+              if (!/^[1-5]\d{2}$/.test(probeCode)) {
                 await startOrRestartDevServer(sandbox);
               }
             }
 
-            // Live runtime smoke-check on "/" to catch 500s cleanly
+            // Live runtime smoke-check on "/" (waits cleanly for first Next.js compilation & catches 500s)
             const smoke = await safeRunCommand(
               sandbox,
-              `curl -s -o /tmp/smoke.html -w "%{http_code}" http://127.0.0.1:3000/ || echo "000"`,
-              { cwd: "/home/user", timeoutMs: 15_000 }
+              `code="000"
+              for i in 1 2 3 4 5; do
+                code=$(curl -s --max-time 20 -o /tmp/smoke.html -w "%{http_code}" http://127.0.0.1:3000/ 2>/dev/null || true)
+                if [ -n "$code" ] && [ "$code" != "000" ]; then
+                  break
+                fi
+                sleep 2
+              done
+              echo "$code"`,
+              { cwd: "/home/user", timeoutMs: 45_000 }
             );
-            const httpCode = smoke.stdout.trim();
+            const httpCode = smoke.stdout.trim().split(/\r?\n/).pop() || "000";
 
             emitStep({
               id: restartId,
@@ -790,7 +870,7 @@ Do NOT rewrite files that are already complete. Output ONLY the remaining/missin
               label:
                 httpCode === "200"
                   ? "Live preview verified (HTTP 200)"
-                  : `Live preview server ready (HTTP ${httpCode})`,
+                  : `Live preview responded with HTTP ${httpCode}`,
               status: httpCode === "200" ? "done" : "error",
             });
 

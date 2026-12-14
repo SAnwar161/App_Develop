@@ -148,10 +148,16 @@ export const APP_TYPE_PRESETS: AppTypePreset[] = [
     ],
     interviewGuidance:
       "Focus on thumb-friendly daily actions, bottom tab screens (3–4 tabs), and mobile tracking metrics.",
-    builderGuidance: `Build a true MOBILE-FIRST progressive web app layout:
-- Center the app inside a sleek mobile frame (\`mx-auto max-w-md min-h-screen flex flex-col\`) with a sticky compact top header and a fixed bottom tab navigation bar (3–4 tabs with Lucide icons like Home, Log/Add, Stats, Settings).
-- Use large touch targets (min 44px height), rounded-2xl mobile cards, bottom-sheet style add modals, and horizontal category pills.
-- Include \`public/manifest.json\` (name, short_name, display: "standalone", theme_color, background_color) and link it in \`src/app/layout.tsx\` metadata (\`manifest: "/manifest.json"\`) so users can install the app to their phone home screen.`,
+    builderGuidance: `Build a jaw-dropping, App-Store-grade **MOBILE-FIRST PROGRESSIVE WEB APP** that feels genuinely native and exciting to test immediately:
+- **Mobile Shell:** Center the experience inside a sleek mobile app frame (\`mx-auto max-w-md min-h-screen flex flex-col relative shadow-2xl\`) with a sticky glass/gradient header (app title + live streak/status pill), generous scrollable main area (\`pb-24\`), a Floating Action Button (\`+\`) or quick-add trigger, and a fixed 4-tab bottom navigation bar with crisp Lucide icons.
+- **4 Genuinely Functional Screens (ZERO empty/placeholder tabs):**
+  1. **Home / Today:** Vibrant gradient hero card with an animated **SVG circular progress ring**, daily goal metrics, 1-tap primary quick actions (e.g. "Start Study Session", "+250ml", "Log Set", "Add Expense"), and interactive cards with instant feedback.
+  2. **Core Interactive Mode:** The signature hands-on experience (e.g., interactive 3D tap-to-flip flashcard reviewer with **Again / Hard / Good / Easy** spaced-repetition buttons + live interval preview + session completion celebration; or interactive workout set logger with live running rest countdown timer; or quick category keypad).
+  3. **Stats / Progress:** Real dynamically computed **SVG progress rings, 7-day activity bar chart, mastery/category breakdown bars, and personal-best streaks** driven by SQLite records.
+  4. **Manage / Settings:** Searchable/filterable full list with inline edit & delete, configurable daily goals persisted in SQLite, and a "Reset Demo Data" helper.
+- **Rich Instant Demo Data:** Auto-seed at least **3 categories/decks and 10–15 realistic records** on first API load so every single tab and chart feels alive immediately!
+- **Slide-Up Bottom Sheet:** Adding a new record/card/deck opens a smooth slide-up modal sheet with large touch targets (\`min-h-[44px]\`), instant toast confirmation, and real Prisma SQLite persistence.
+- **PWA Manifest:** Include \`public/manifest.json\` (name, short_name, display: "standalone", theme_color, background_color) and link it in \`src/app/layout.tsx\` metadata (\`manifest: "/manifest.json"\`).`,
   },
   {
     id: "ai-agent",

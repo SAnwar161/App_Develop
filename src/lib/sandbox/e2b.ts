@@ -119,12 +119,12 @@ export async function safeRunCommand(
   }
 }
 
-async function waitForPort3000(sandbox: Sandbox, maxSeconds = 25): Promise<boolean> {
+async function waitForPort3000(sandbox: Sandbox, maxSeconds = 35): Promise<boolean> {
   const check = await safeRunCommand(
     sandbox,
     `for i in $(seq 1 ${maxSeconds}); do
-      code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:3000 || echo "000")
-      if [ "$code" != "000" ]; then
+      code=$(curl -s --max-time 3 -o /dev/null -w "%{http_code}" http://127.0.0.1:3000/ 2>/dev/null || true)
+      if [ -n "$code" ] && [ "$code" != "000" ]; then
         echo "READY:$code"
         exit 0
       fi
@@ -132,7 +132,7 @@ async function waitForPort3000(sandbox: Sandbox, maxSeconds = 25): Promise<boole
     done
     echo "TIMEOUT"
     exit 1`,
-    { cwd: "/home/user", timeoutMs: (maxSeconds + 10) * 1000 }
+    { cwd: "/home/user", timeoutMs: (maxSeconds + 15) * 1000 }
   );
   return check.stdout.includes("READY:");
 }
@@ -163,10 +163,11 @@ export async function startOrRestartDevServer(sandbox: Sandbox): Promise<boolean
 async function ensureDevServerRunning(sandbox: Sandbox): Promise<boolean> {
   const probe = await safeRunCommand(
     sandbox,
-    `curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:3000 || echo "000"`,
+    `curl -s --max-time 4 -o /dev/null -w "%{http_code}" http://127.0.0.1:3000/ 2>/dev/null || true`,
     { cwd: "/home/user", timeoutMs: 10_000 }
   );
-  if (probe.stdout.trim() !== "000" && probe.stdout.trim() !== "") {
+  const code = probe.stdout.trim();
+  if (/^[1-5]\d{2}$/.test(code)) {
     return true;
   }
   return startOrRestartDevServer(sandbox);
