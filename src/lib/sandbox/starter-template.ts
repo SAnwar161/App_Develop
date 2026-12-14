@@ -683,7 +683,7 @@ export const SANDBOX_STARTER_FILES: StarterFile[] = [
           "date-fns": "4.1.0",
           "framer-motion": "11.15.0",
           "lucide-react": "0.468.0",
-          next: "14.2.28",
+          next: "14.2.35",
           react: "18.3.1",
           "react-dom": "18.3.1",
           recharts: "2.15.0",
