@@ -8,14 +8,19 @@ export interface UserPlanAccess {
   plan: UserPlanTier;
   isAdmin: boolean;
   canExportCode: boolean;
+  canUseCustomDomain: boolean;
 }
 
 export const PRO_EXPORT_GATE_MESSAGE =
   "Exporting source code (ZIP, GitHub Push, and Expo Play Store / iOS packages) is a Pro Studio feature. Upgrade to Pro ($19/mo) on /billing to unlock full code ownership.";
 
+export const CUSTOM_DOMAIN_GATE_MESSAGE =
+  "Custom domains are included with Keep Apps Live ($9/mo) and Pro Studio ($19/mo). Upgrade on /billing to connect your own domain.";
+
 /**
- * Resolves the current user's subscription tier and export permission.
+ * Resolves the current user's subscription tier and feature permissions.
  * Pro subscribers and platform admins (owner) can export ZIP, push to GitHub, and export Expo store packages.
+ * Hosting ($9/mo), Pro ($19/mo), and admins can connect custom domains.
  */
 export async function getUserPlanAccess(): Promise<UserPlanAccess> {
   const supabase = await createServerSupabaseClient();
@@ -26,6 +31,7 @@ export async function getUserPlanAccess(): Promise<UserPlanAccess> {
       plan: "free",
       isAdmin: true,
       canExportCode: true,
+      canUseCustomDomain: true,
     };
   }
 
@@ -41,6 +47,7 @@ export async function getUserPlanAccess(): Promise<UserPlanAccess> {
       plan: "free",
       isAdmin: false,
       canExportCode: false,
+      canUseCustomDomain: false,
     };
   }
 
@@ -59,5 +66,7 @@ export async function getUserPlanAccess(): Promise<UserPlanAccess> {
     plan,
     isAdmin: adminAccess.isAdmin,
     canExportCode: plan === "pro" || adminAccess.isAdmin,
+    canUseCustomDomain:
+      plan === "hosting" || plan === "pro" || adminAccess.isAdmin,
   };
 }

@@ -35,6 +35,7 @@ export default async function ProjectPage({
   let initialDeployUrl: string | null = null;
   let initialDeploymentId: string | null = null;
   let initialVercelProjectName: string | null = null;
+  let initialCustomDomain: string | null = null;
   let appType: AppBuildType = VALID_APP_TYPES.includes(
     query.type as AppBuildType
   )
@@ -81,10 +82,18 @@ export default async function ProjectPage({
         initialSnapshotKey = project.snapshot_key ?? null;
         initialDeployUrl = project.deploy_url ?? null;
         initialDeploymentId = project.vercel_deployment_id ?? null;
-        const storedType = (project.spec_json as { appType?: string } | null)
-          ?.appType;
-        if (storedType && VALID_APP_TYPES.includes(storedType as AppBuildType)) {
-          appType = storedType as AppBuildType;
+        const specObj = project.spec_json as {
+          appType?: string;
+          customDomain?: string;
+        } | null;
+        if (
+          specObj?.appType &&
+          VALID_APP_TYPES.includes(specObj.appType as AppBuildType)
+        ) {
+          appType = specObj.appType as AppBuildType;
+        }
+        if (typeof specObj?.customDomain === "string" && specObj.customDomain) {
+          initialCustomDomain = specObj.customDomain;
         }
 
         const { data: messageRows } = await supabase
@@ -143,7 +152,9 @@ export default async function ProjectPage({
       initialDeploymentId={initialDeploymentId}
       initialVercelProjectName={initialVercelProjectName}
       initialAppType={appType}
+      initialCustomDomain={initialCustomDomain}
       canExportCode={planAccess.canExportCode}
+      canUseCustomDomain={planAccess.canUseCustomDomain}
       e2bEnabled={isE2BConfigured()}
       vercelEnabled={isVercelConfigured()}
     />

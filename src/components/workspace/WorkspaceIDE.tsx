@@ -34,6 +34,7 @@ import { getAppTypePreset, type AppBuildType } from "@/lib/app-types";
 import { compressImageFile } from "@/lib/image-utils";
 import { STARTER_WORKSPACE_FILES } from "@/lib/starter-files";
 import { CodeEditorPanel } from "@/components/workspace/CodeEditorPanel";
+import { CustomDomainModal } from "@/components/workspace/CustomDomainModal";
 import { DatabasePanel } from "@/components/workspace/DatabasePanel";
 import { EnvVarsModal } from "@/components/workspace/EnvVarsModal";
 import { ExpoExportModal } from "@/components/workspace/ExpoExportModal";
@@ -72,7 +73,9 @@ interface WorkspaceIDEProps {
   initialDeploymentId?: string | null;
   initialVercelProjectName?: string | null;
   initialAppType?: AppBuildType;
+  initialCustomDomain?: string | null;
   canExportCode?: boolean;
+  canUseCustomDomain?: boolean;
   e2bEnabled: boolean;
   vercelEnabled: boolean;
 }
@@ -102,7 +105,9 @@ export function WorkspaceIDE({
   initialDeploymentId = null,
   initialVercelProjectName = null,
   initialAppType = "web-app",
+  initialCustomDomain = null,
   canExportCode = false,
+  canUseCustomDomain = false,
   e2bEnabled,
   vercelEnabled,
 }: WorkspaceIDEProps) {
@@ -158,6 +163,10 @@ export function WorkspaceIDE({
   const [envVarCount, setEnvVarCount] = useState(0);
   const [showGitHubModal, setShowGitHubModal] = useState(false);
   const [showExpoModal, setShowExpoModal] = useState(false);
+  const [showDomainModal, setShowDomainModal] = useState(false);
+  const [customDomain, setCustomDomain] = useState<string | null>(
+    initialCustomDomain
+  );
   const [proGateFeature, setProGateFeature] = useState<string | null>(null);
 
   // Phase 4: 1-Vercel-Project-per-User deployment state
@@ -1423,6 +1432,8 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
         envVarCount={envVarCount}
         exportingZip={exportingZip}
         canExportCode={canExportCode}
+        canUseCustomDomain={canUseCustomDomain}
+        customDomain={customDomain}
         showDeployMenu={showDeployMenu}
         setShowDeployMenu={setShowDeployMenu}
         deploying={deploying}
@@ -1439,6 +1450,7 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
         onUndo={(hash) => void handleUndo(hash)}
         onManualSnapshot={() => void handleManualSnapshot()}
         onOpenSecrets={() => setShowEnvModal(true)}
+        onOpenCustomDomain={() => setShowDomainModal(true)}
         onExportZip={() => void handleExportZip()}
         onOpenGitHub={() => setShowGitHubModal(true)}
         onOpenExpo={() => setShowExpoModal(true)}
@@ -2476,6 +2488,26 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
         projectId={projectId}
         sandboxId={sandboxId}
         onSynced={handleEnvSynced}
+      />
+
+      {/* Custom Domain Manager Modal */}
+      <CustomDomainModal
+        open={showDomainModal}
+        onClose={() => setShowDomainModal(false)}
+        projectId={projectId}
+        hasDeployment={Boolean(deploymentId)}
+        canUseCustomDomain={canUseCustomDomain}
+        onDomainChange={(domain, verified) => {
+          setCustomDomain(domain);
+          if (domain && verified) {
+            setDeployUrl(`https://${domain}`);
+            showToast(`Custom domain https://${domain} is verified & live!`);
+          } else if (domain) {
+            showToast(`Domain ${domain} attached — add the DNS record to verify.`);
+          } else {
+            showToast("Custom domain removed.");
+          }
+        }}
       />
 
       {/* 1-Click Push to GitHub Modal */}

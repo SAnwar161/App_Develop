@@ -391,3 +391,208 @@ export async function deleteUserVercelProject(
     throw err;
   }
 }
+
+export interface CustomDomainDnsRecord {
+  type: "A" | "CNAME" | "TXT";
+  name: string;
+  value: string;
+  purpose: string;
+}
+
+export interface CustomDomainStatus {
+  domain: string;
+  verified: boolean;
+  misconfigured: boolean;
+  configuredBy: string | null;
+  liveUrl: string;
+  dnsRecords: CustomDomainDnsRecord[];
+}
+
+const DOMAIN_REGEX =
+  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
+
+export function normalizeCustomDomain(raw: string): string | null {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/\/.*$/, "")
+    .replace(/:\d+$/, "")
+    .replace(/\.+$/, "");
+
+  if (!cleaned || cleaned.length > 253) return null;
+  if (!DOMAIN_REGEX.test(cleaned)) return null;
+  if (
+    cleaned === "localhost" ||
+    cleaned.endsWith(".localhost") ||
+    cleaned.endsWith(".vercel.app")
+  ) {
+    return null;
+  }
+  return cleaned;
+}
+
+function buildRecommendedDnsRecords(
+  domain: string,
+  verification?: Array<{ type?: string; domain?: string; value?: string }>
+): CustomDomainDnsRecord[] {
+  const records: CustomDomainDnsRecord[] = [];
+  const labels = domain.split(".");
+  const isApex = labels.length === 2;
+
+  if (isApex) {
+    records.push({
+      type: "A",
+      name: "@",
+      value: "76.76.21.21",
+      purpose: "Points your root domain to AppForge / Vercel edge hosting",
+    });
+  } else {
+    records.push({
+      type: "CNAME",
+      name: labels.slice(0, -2).join("."),
+      value: "cname.vercel-dns.com",
+      purpose: "Routes your subdomain with automatic HTTPS / SSL",
+    });
+  }
+
+  if (Array.isArray(verification)) {
+    for (const item of verification) {
+      if (item.type === "TXT" && item.domain && item.value) {
+        records.push({
+          type: "TXT",
+          name: item.domain,
+          value: item.value,
+          purpose: "Verifies domain ownership",
+        });
+      }
+    }
+  }
+
+  return records;
+}
+
+export async function getCustomDomainStatus(params: {
+  vercelProjectId: string;
+  domain: string;
+}): Promise<CustomDomainStatus> {
+  const { vercelProjectId, domain } = params;
+
+  const [projDomainRes, configRes] = await Promise.allSettled([
+    vercelRequest<{
+      name: string;
+      verified?: boolean;
+      verification?: Array<{ type?: string; domain?: string; value?: string }>;
+    }>(
+      `/v9/projects/${encodeURIComponent(vercelProjectId)}/domains/${encodeURIComponent(domain)}`
+    ),
+    vercelRequest<{
+      misconfigured?: boolean;
+      configuredBy?: string | null;
+    }>(`/v6/domains/${encodeURIComponent(domain)}/config`),
+  ]);
+
+  const projData =
+    projDomainRes.status === "fulfilled" ? projDomainRes.value.data : null;
+  const configData =
+    configRes.status === "fulfilled" ? configRes.value.data : null;
+
+  const verified = Boolean(projData?.verified) && !Boolean(configData?.misconfigured);
+  const misconfigured = Boolean(configData?.misconfigured ?? !projData?.verified);
+
+  return {
+    domain,
+    verified,
+    misconfigured,
+    configuredBy: configData?.configuredBy ?? null,
+    liveUrl: `https://${domain}`,
+    dnsRecords: buildRecommendedDnsRecords(domain, projData?.verification),
+  };
+}
+
+export async function bindCustomDomainAliasToDeployment(params: {
+  deploymentId: string;
+  domain: string;
+}): Promise<boolean> {
+  try {
+    await vercelRequest(
+      `/v2/deployments/${encodeURIComponent(params.deploymentId)}/aliases`,
+      {
+        method: "POST",
+        body: JSON.stringify({ alias: params.domain }),
+      }
+    );
+    return true;
+  } catch (err) {
+    console.warn("Custom domain alias bind skipped/pending DNS:", err);
+    return false;
+  }
+}
+
+export async function attachCustomDomainToProject(params: {
+  vercelProjectId: string;
+  deploymentId?: string | null;
+  domain: string;
+}): Promise<CustomDomainStatus> {
+  const { vercelProjectId, deploymentId, domain } = params;
+
+  try {
+    await vercelRequest(
+      `/v10/projects/${encodeURIComponent(vercelProjectId)}/domains`,
+      {
+        method: "POST",
+        body: JSON.stringify({ name: domain }),
+      }
+    );
+  } catch (err) {
+    const status = (err as { status?: number }).status;
+    const msg = err instanceof Error ? err.message : "";
+    // 409 means domain is already attached to this project — safe to continue
+    if (status !== 409 && !/already/i.test(msg)) {
+      throw err;
+    }
+  }
+
+  if (deploymentId) {
+    await bindCustomDomainAliasToDeployment({ deploymentId, domain });
+  }
+
+  return getCustomDomainStatus({ vercelProjectId, domain });
+}
+
+export async function verifyCustomDomainOnVercel(params: {
+  vercelProjectId: string;
+  deploymentId?: string | null;
+  domain: string;
+}): Promise<CustomDomainStatus> {
+  const { vercelProjectId, deploymentId, domain } = params;
+  try {
+    await vercelRequest(
+      `/v9/projects/${encodeURIComponent(vercelProjectId)}/domains/${encodeURIComponent(domain)}/verify`,
+      { method: "POST" }
+    );
+  } catch {
+    // Non-fatal: still fetch latest DNS config status below
+  }
+
+  if (deploymentId) {
+    await bindCustomDomainAliasToDeployment({ deploymentId, domain });
+  }
+
+  return getCustomDomainStatus({ vercelProjectId, domain });
+}
+
+export async function removeCustomDomainFromVercel(params: {
+  vercelProjectId: string;
+  domain: string;
+}): Promise<void> {
+  try {
+    await vercelRequest(
+      `/v9/projects/${encodeURIComponent(params.vercelProjectId)}/domains/${encodeURIComponent(params.domain)}`,
+      { method: "DELETE" }
+    );
+  } catch (err) {
+    if ((err as { status?: number }).status === 404) return;
+    throw err;
+  }
+}

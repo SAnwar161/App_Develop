@@ -35,6 +35,8 @@ interface WorkspaceTopBarProps {
   envVarCount: number;
   exportingZip: boolean;
   canExportCode: boolean;
+  canUseCustomDomain: boolean;
+  customDomain: string | null;
   showDeployMenu: boolean;
   setShowDeployMenu: (open: boolean | ((prev: boolean) => boolean)) => void;
   deploying: boolean;
@@ -51,6 +53,7 @@ interface WorkspaceTopBarProps {
   onUndo: (commitHash?: string) => void;
   onManualSnapshot: () => void;
   onOpenSecrets: () => void;
+  onOpenCustomDomain: () => void;
   onExportZip: () => void;
   onOpenGitHub: () => void;
   onOpenExpo: () => void;
@@ -72,6 +75,8 @@ export function WorkspaceTopBar({
   envVarCount,
   exportingZip,
   canExportCode,
+  canUseCustomDomain,
+  customDomain,
   showDeployMenu,
   setShowDeployMenu,
   deploying,
@@ -88,6 +93,7 @@ export function WorkspaceTopBar({
   onUndo,
   onManualSnapshot,
   onOpenSecrets,
+  onOpenCustomDomain,
   onExportZip,
   onOpenGitHub,
   onOpenExpo,
@@ -310,6 +316,36 @@ export function WorkspaceTopBar({
                 {envVarCount > 0 && (
                   <span className="rounded-full bg-indigo-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-200">
                     {envVarCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowShipMenu(false);
+                  onOpenCustomDomain();
+                }}
+                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-200 transition hover:bg-surface"
+              >
+                <span className="flex items-center gap-2">
+                  {!canUseCustomDomain ? (
+                    <Lock className="h-3.5 w-3.5 text-amber-400" />
+                  ) : (
+                    <Globe className="h-3.5 w-3.5 text-emerald-400" />
+                  )}
+                  <span>
+                    <span className="block font-medium">Custom Domain</span>
+                    <span className="block text-[10px] text-slate-400">
+                      {customDomain
+                        ? customDomain
+                        : "Connect yourbrand.com + free SSL"}
+                    </span>
+                  </span>
+                </span>
+                {!canUseCustomDomain && (
+                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-amber-300">
+                    $9+
                   </span>
                 )}
               </button>
@@ -618,6 +654,23 @@ export function WorkspaceTopBar({
                   </button>
                 )}
               </div>
+
+              {deploymentId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowDeployMenu(false);
+                    onOpenCustomDomain();
+                  }}
+                  className="mt-2 flex w-full items-center justify-between rounded-lg border border-border bg-surface px-3 py-1.5 text-[11px] text-slate-200 transition hover:border-emerald-500/50 hover:text-white"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Globe className="h-3.5 w-3.5 text-emerald-400" />
+                    {customDomain ? `Domain: ${customDomain}` : "Connect Custom Domain"}
+                  </span>
+                  <span className="text-[10px] text-indigo-300">Manage →</span>
+                </button>
+              )}
             </div>
           )}
         </div>

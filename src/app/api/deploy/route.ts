@@ -3,6 +3,7 @@ import { z } from "zod";
 import { isNeonConfigured, provisionNeonDatabase } from "@/lib/deploy/neon";
 import {
   assignCustomSubdomainAlias,
+  bindCustomDomainAliasToDeployment,
   collectSandboxFilesForVercel,
   deleteSingleAppDeployment,
   deployAppToUserProject,
@@ -233,7 +234,7 @@ export async function GET(request: Request) {
       const supabase = auth.supabase;
       const userId = auth.userId;
       if (supabase && userId) {
-        if (status.readyState === "READY" && process.env.VERCEL_ROOT_DOMAIN) {
+        if (status.readyState === "READY") {
           const [{ data: profile }, { data: proj }] = await Promise.all([
             supabase
               .from("profiles")
@@ -242,13 +243,35 @@ export async function GET(request: Request) {
               .single(),
             supabase
               .from("projects")
-              .select("name")
+              .select("name, spec_json")
               .eq("id", projectId)
               .eq("user_id", userId)
               .single(),
           ]);
 
-          if (profile?.vercel_project_id && proj?.name) {
+          const savedCustomDomain =
+            proj?.spec_json &&
+            typeof proj.spec_json === "object" &&
+            typeof (proj.spec_json as Record<string, unknown>).customDomain ===
+              "string"
+              ? ((proj.spec_json as Record<string, unknown>)
+                  .customDomain as string)
+              : null;
+
+          if (savedCustomDomain) {
+            const bound = await bindCustomDomainAliasToDeployment({
+              deploymentId,
+              domain: savedCustomDomain,
+            });
+            if (bound) {
+              aliasUrl = `https://${savedCustomDomain}`;
+              finalUrl = aliasUrl;
+            }
+          } else if (
+            process.env.VERCEL_ROOT_DOMAIN &&
+            profile?.vercel_project_id &&
+            proj?.name
+          ) {
             aliasUrl = await assignCustomSubdomainAlias({
               vercelProjectId: profile.vercel_project_id,
               deploymentId,
