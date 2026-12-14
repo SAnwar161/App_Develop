@@ -38,7 +38,12 @@ import {
   startOrRestartDevServer,
   writeAppFile,
 } from "@/lib/sandbox/e2b";
-import { SANDBOX_UI_KIT_FILES } from "@/lib/sandbox/starter-template";
+import {
+  APPFORGE_BRIDGE_SCRIPT_CONTENT,
+  APPFORGE_BRIDGE_SCRIPT_PATH,
+  APPFORGE_ERROR_BOUNDARY_FILE,
+  SANDBOX_UI_KIT_FILES,
+} from "@/lib/sandbox/starter-template";
 import { saveProjectSnapshot } from "@/lib/sandbox/snapshot";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type { AgentToolStep, ModelChoice, TaskKind } from "@/lib/types";
@@ -644,7 +649,18 @@ export async function POST(request: Request) {
                 label: `Writing ${file.path}`,
                 status: "running",
               });
-              await writeAppFile(sandbox, file.path, file.content);
+              let contentToWrite = file.content;
+              if (
+                file.path === "src/app/layout.tsx" &&
+                !contentToWrite.includes("__appforge-bridge.js") &&
+                contentToWrite.includes("</body>")
+              ) {
+                contentToWrite = contentToWrite.replace(
+                  "</body>",
+                  '        <script src="/__appforge-bridge.js" async />\n      </body>'
+                );
+              }
+              await writeAppFile(sandbox, file.path, contentToWrite);
               filesChanged = true;
               writtenFilePaths.add(file.path);
               if (
@@ -1021,11 +1037,27 @@ Output ONLY the remaining/updated \`<appforge_file path="...">...</appforge_file
 
           // 4. Deterministic Verify & Self-Heal Loop (up to 2 automatic fix cycles)
           if (filesChanged) {
+            // Always ensure client-side preview error bridge & React error boundary exist
+            const existingBeforeVerify = new Set(await listAppFiles(sandbox));
+            if (!existingBeforeVerify.has(APPFORGE_BRIDGE_SCRIPT_PATH)) {
+              await writeAppFile(
+                sandbox,
+                APPFORGE_BRIDGE_SCRIPT_PATH,
+                APPFORGE_BRIDGE_SCRIPT_CONTENT
+              );
+            }
+            if (!existingBeforeVerify.has(APPFORGE_ERROR_BOUNDARY_FILE.path)) {
+              await writeAppFile(
+                sandbox,
+                APPFORGE_ERROR_BOUNDARY_FILE.path,
+                APPFORGE_ERROR_BOUNDARY_FILE.content
+              );
+            }
+
             // Ensure UI Kit primitives exist on older restored sandboxes if referenced
             if (needsUiKitFiles) {
-              const currentFiles = new Set(await listAppFiles(sandbox));
               for (const uiFile of SANDBOX_UI_KIT_FILES) {
-                if (!currentFiles.has(uiFile.path)) {
+                if (!existingBeforeVerify.has(uiFile.path)) {
                   await writeAppFile(sandbox, uiFile.path, uiFile.content);
                 }
               }

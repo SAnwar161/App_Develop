@@ -3,6 +3,142 @@ export interface StarterFile {
   content: string;
 }
 
+export const APPFORGE_BRIDGE_SCRIPT_PATH = "public/__appforge-bridge.js";
+
+export const APPFORGE_BRIDGE_SCRIPT_CONTENT = `(function () {
+  if (typeof window === "undefined" || window.parent === window) return;
+  if (window.__appforgeBridgeActive) return;
+  window.__appforgeBridgeActive = true;
+
+  var lastKey = "";
+  var lastSentAt = 0;
+
+  function sendError(kind, summary, details, status) {
+    try {
+      var cleanSummary = String(summary || "Client runtime error").slice(0, 160);
+      var key = kind + ":" + cleanSummary.slice(0, 80);
+      var now = Date.now();
+      if (key === lastKey && now - lastSentAt < 3000) return;
+      lastKey = key;
+      lastSentAt = now;
+
+      window.parent.postMessage(
+        {
+          source: "appforge-preview-error",
+          kind: kind,
+          summary: cleanSummary,
+          details: String(details || cleanSummary).slice(0, 2000),
+          httpStatus: typeof status === "number" ? status : 0,
+          fingerprint: "client:" + key,
+          href: window.location.href,
+        },
+        "*"
+      );
+    } catch (_) {}
+  }
+
+  window.addEventListener("error", function (event) {
+    var err = event.error;
+    var msg = (err && err.message) || event.message || "Uncaught browser error";
+    var stack =
+      (err && err.stack) ||
+      (event.filename ? event.filename + ":" + event.lineno + ":" + event.colno : msg);
+    sendError("runtime", msg, stack, 0);
+  });
+
+  window.addEventListener("unhandledrejection", function (event) {
+    var reason = event.reason;
+    var msg =
+      (reason && reason.message) ||
+      (typeof reason === "string" ? reason : "Unhandled Promise rejection");
+    var stack = (reason && reason.stack) || msg;
+    sendError("promise", msg, stack, 0);
+  });
+
+  var origFetch = window.fetch;
+  if (typeof origFetch === "function") {
+    window.fetch = function () {
+      var args = arguments;
+      var reqUrl = typeof args[0] === "string" ? args[0] : (args[0] && args[0].url) || "";
+      return origFetch.apply(this, args).then(function (res) {
+        if (res && res.status >= 500 && reqUrl.indexOf("/api/") !== -1) {
+          res
+            .clone()
+            .text()
+            .then(function (bodyText) {
+              sendError(
+                "api",
+                "API " + reqUrl + " failed with HTTP " + res.status,
+                "Request: " + reqUrl + "\\nStatus: " + res.status + "\\nResponse: " + bodyText.slice(0, 1200),
+                res.status
+              );
+            })
+            .catch(function () {
+              sendError("api", "API " + reqUrl + " failed with HTTP " + res.status, reqUrl, res.status);
+            });
+        }
+        return res;
+      });
+    };
+  }
+})();
+`;
+
+export const APPFORGE_ERROR_BOUNDARY_FILE: StarterFile = {
+  path: "src/app/error.tsx",
+  content: `"use client";
+
+import { useEffect } from "react";
+
+export default function AppErrorBoundary({
+  error,
+  reset,
+}: {
+  error: Error & { digest?: string };
+  reset: () => void;
+}) {
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.parent !== window) {
+      window.parent.postMessage(
+        {
+          source: "appforge-preview-error",
+          kind: "react-render",
+          summary: error.message || "React render error",
+          details: error.stack || error.message || "Unhandled React error boundary",
+          httpStatus: 0,
+          fingerprint: "react:" + (error.message || "").slice(0, 80),
+        },
+        "*"
+      );
+    }
+  }, [error]);
+
+  return (
+    <div className="flex min-h-screen flex-col items-center justify-center bg-slate-950 p-6 text-center text-slate-100">
+      <div className="max-w-md rounded-2xl border border-rose-500/30 bg-slate-900 p-6 shadow-xl">
+        <p className="text-xs font-semibold uppercase tracking-wider text-rose-400">
+          Application Runtime Error
+        </p>
+        <h2 className="mt-2 text-lg font-semibold text-white">
+          Something went wrong while rendering
+        </h2>
+        <p className="mt-2 break-words font-mono text-xs text-rose-200">
+          {error.message || "Unexpected client exception"}
+        </p>
+        <button
+          type="button"
+          onClick={() => reset()}
+          className="mt-5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
+        >
+          Try Again
+        </button>
+      </div>
+    </div>
+  );
+}
+`,
+};
+
 export const SANDBOX_UI_KIT_FILES: StarterFile[] = [
   {
     path: "src/lib/utils.ts",
@@ -469,6 +605,11 @@ if (process.env.NODE_ENV !== "production") {
   },
   ...SANDBOX_UI_KIT_FILES,
   {
+    path: APPFORGE_BRIDGE_SCRIPT_PATH,
+    content: APPFORGE_BRIDGE_SCRIPT_CONTENT,
+  },
+  APPFORGE_ERROR_BOUNDARY_FILE,
+  {
     path: "src/app/globals.css",
     content: `@tailwind base;
 @tailwind components;
@@ -498,6 +639,7 @@ export default function RootLayout({
     <html lang="en">
       <body className="min-h-screen antialiased">
         {children}
+        <script src="/__appforge-bridge.js" async />
       </body>
     </html>
   );

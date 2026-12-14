@@ -84,6 +84,7 @@ interface CapturedRuntimeError {
   details: string;
   httpStatus: number;
   fingerprint: string;
+  source?: "server" | "client";
 }
 
 export function WorkspaceIDE({
@@ -240,6 +241,55 @@ export function WorkspaceIDE({
   const appendLog = useCallback((line: string) => {
     setLogs((prev) => [...prev, `[${new Date().toLocaleTimeString()}] ${line}`]);
   }, []);
+
+  // Capture live client-side React/JS & API 500 errors posted from the preview iframe bridge
+  useEffect(() => {
+    function handlePreviewMessage(event: MessageEvent) {
+      const payload = event.data as
+        | {
+            source?: string;
+            summary?: string;
+            details?: string;
+            httpStatus?: number;
+            fingerprint?: string;
+          }
+        | undefined;
+      if (!payload || payload.source !== "appforge-preview-error") return;
+
+      if (previewUrl) {
+        try {
+          const expectedOrigin = new URL(previewUrl).origin;
+          if (event.origin && event.origin !== expectedOrigin) return;
+        } catch {
+          // Ignore malformed previewUrl
+        }
+      }
+
+      if (isStreaming) return;
+      const summary = String(payload.summary || "Client runtime error").slice(
+        0,
+        160
+      );
+      const details = String(payload.details || summary).slice(0, 2000);
+      const httpStatus =
+        typeof payload.httpStatus === "number" ? payload.httpStatus : 0;
+      const fingerprint = String(
+        payload.fingerprint || `client:${summary.slice(0, 80)}`
+      );
+
+      setRuntimeError({
+        summary,
+        details,
+        httpStatus,
+        fingerprint,
+        source: "client",
+      });
+      appendLog(`[preview-error] ${summary}`);
+    }
+
+    window.addEventListener("message", handlePreviewMessage);
+    return () => window.removeEventListener("message", handlePreviewMessage);
+  }, [appendLog, isStreaming, previewUrl]);
 
   // Keep the interview panel scrolled to the top when questions appear;
   // only auto-scroll to bottom once chat messages start streaming.
@@ -2399,9 +2449,13 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex min-w-0 flex-1 items-center gap-2">
                         <span className="shrink-0 rounded bg-rose-500/25 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-200">
-                          {activeRuntimeError.httpStatus === 0
-                            ? "SERVER DOWN"
-                            : `HTTP ${activeRuntimeError.httpStatus}`}
+                          {activeRuntimeError.source === "client"
+                            ? activeRuntimeError.httpStatus >= 500
+                              ? `API ${activeRuntimeError.httpStatus}`
+                              : "CLIENT ERROR"
+                            : activeRuntimeError.httpStatus === 0
+                              ? "SERVER DOWN"
+                              : `HTTP ${activeRuntimeError.httpStatus}`}
                         </span>
                         <span className="truncate font-medium text-rose-100">
                           {activeRuntimeError.summary}
