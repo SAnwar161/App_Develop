@@ -22,6 +22,12 @@ function verifyStripeSignature(
   const signature = parts["v1"];
   if (!timestamp || !signature) return false;
 
+  // Reject replayed webhook events older than 5 minutes
+  const tsNum = Number(timestamp);
+  if (!Number.isFinite(tsNum) || Math.abs(Date.now() / 1000 - tsNum) > 300) {
+    return false;
+  }
+
   const expected = crypto
     .createHmac("sha256", secret)
     .update(`${timestamp}.${payload}`, "utf8")
@@ -35,16 +41,21 @@ function verifyStripeSignature(
 
 export async function POST(request: Request) {
   const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
-  const rawBody = await request.text();
+  if (!webhookSecret) {
+    console.error("STRIPE_WEBHOOK_SECRET is not configured — rejecting webhook.");
+    return NextResponse.json(
+      { error: "Stripe webhook secret is not configured." },
+      { status: 500 }
+    );
+  }
 
-  if (webhookSecret) {
-    const sigHeader = request.headers.get("stripe-signature") || "";
-    if (!verifyStripeSignature(rawBody, sigHeader, webhookSecret)) {
-      return NextResponse.json(
-        { error: "Invalid Stripe signature." },
-        { status: 400 }
-      );
-    }
+  const rawBody = await request.text();
+  const sigHeader = request.headers.get("stripe-signature") || "";
+  if (!verifyStripeSignature(rawBody, sigHeader, webhookSecret)) {
+    return NextResponse.json(
+      { error: "Invalid Stripe signature." },
+      { status: 400 }
+    );
   }
 
   let event: {

@@ -14,12 +14,13 @@ import {
 import { connectExistingSandbox, isE2BConfigured } from "@/lib/sandbox/e2b";
 import { getProjectEnvMap } from "@/lib/env/project-env";
 import { getRuntimeAiProxyEnv } from "@/lib/runtime/ai-proxy";
-import { createServerSupabaseClient } from "@/lib/supabase/server";
+import {
+  requireAuthenticatedUser,
+  UUID_REGEX,
+  verifyProjectAndSandboxOwnership,
+} from "@/lib/auth/api-guard";
 
 export const maxDuration = 120;
-
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const deployPostSchema = z.object({
   projectId: z.string().min(1),
@@ -34,6 +35,11 @@ const deployDeleteSchema = z.object({
 });
 
 export async function POST(request: Request) {
+  const auth = await requireAuthenticatedUser(
+    "Please sign in to deploy your app to Vercel."
+  );
+  if (!auth.ok) return auth.response;
+
   if (!isVercelConfigured()) {
     return NextResponse.json(
       { error: "VERCEL_API_TOKEN is not configured in environment variables." },
@@ -60,6 +66,15 @@ export async function POST(request: Request) {
     const { projectId, sandboxId, appName } = parsed.data;
     let resolvedDbUrl = parsed.data.databaseUrl?.trim() || "";
 
+    const ownership = await verifyProjectAndSandboxOwnership({
+      supabase: auth.supabase,
+      userId: auth.userId,
+      isAdmin: auth.isAdmin,
+      projectId,
+      sandboxId,
+    });
+    if (!ownership.ok) return ownership.response;
+
     // 1. Connect to live E2B sandbox
     const session = await connectExistingSandbox(sandboxId);
     if (!session) {
@@ -80,23 +95,17 @@ export async function POST(request: Request) {
     const usePostgres = isPostgresUrl(resolvedDbUrl);
 
     // 3. Resolve user's single Vercel Project
-    const supabase = await createServerSupabaseClient();
-    let authedUserId: string | null = null;
+    const supabase = auth.supabase;
+    const authedUserId = auth.userId;
     let existingVercelProjectId: string | null = null;
 
-    if (supabase) {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (user) {
-        authedUserId = user.id;
-        const { data: profile } = await supabase
-          .from("profiles")
-          .select("vercel_project_id")
-          .eq("id", user.id)
-          .single();
-        existingVercelProjectId = profile?.vercel_project_id ?? null;
-      }
+    if (supabase && authedUserId) {
+      const { data: profile } = await supabase
+        .from("profiles")
+        .select("vercel_project_id")
+        .eq("id", authedUserId)
+        .single();
+      existingVercelProjectId = profile?.vercel_project_id ?? null;
     }
 
     const ownerKey = authedUserId ?? "local-dev";
@@ -178,6 +187,11 @@ export async function POST(request: Request) {
 }
 
 export async function GET(request: Request) {
+  const auth = await requireAuthenticatedUser(
+    "Please sign in to check deployment status."
+  );
+  if (!auth.ok) return auth.response;
+
   if (!isVercelConfigured()) {
     return NextResponse.json(
       { error: "VERCEL_API_TOKEN is not configured." },
@@ -196,6 +210,16 @@ export async function GET(request: Request) {
     );
   }
 
+  if (projectId) {
+    const ownership = await verifyProjectAndSandboxOwnership({
+      supabase: auth.supabase,
+      userId: auth.userId,
+      isAdmin: auth.isAdmin,
+      projectId,
+    });
+    if (!ownership.ok) return ownership.response;
+  }
+
   try {
     const status = await getVercelDeploymentStatus(deploymentId);
     let finalUrl = status.deployUrl;
@@ -206,50 +230,45 @@ export async function GET(request: Request) {
       UUID_REGEX.test(projectId) &&
       (status.readyState === "READY" || status.readyState === "ERROR")
     ) {
-      const supabase = await createServerSupabaseClient();
-      if (supabase) {
-        const {
-          data: { user },
-        } = await supabase.auth.getUser();
+      const supabase = auth.supabase;
+      const userId = auth.userId;
+      if (supabase && userId) {
+        if (status.readyState === "READY" && process.env.VERCEL_ROOT_DOMAIN) {
+          const [{ data: profile }, { data: proj }] = await Promise.all([
+            supabase
+              .from("profiles")
+              .select("vercel_project_id")
+              .eq("id", userId)
+              .single(),
+            supabase
+              .from("projects")
+              .select("name")
+              .eq("id", projectId)
+              .eq("user_id", userId)
+              .single(),
+          ]);
 
-        if (user) {
-          if (status.readyState === "READY" && process.env.VERCEL_ROOT_DOMAIN) {
-            const [{ data: profile }, { data: proj }] = await Promise.all([
-              supabase
-                .from("profiles")
-                .select("vercel_project_id")
-                .eq("id", user.id)
-                .single(),
-              supabase
-                .from("projects")
-                .select("name")
-                .eq("id", projectId)
-                .eq("user_id", user.id)
-                .single(),
-            ]);
-
-            if (profile?.vercel_project_id && proj?.name) {
-              aliasUrl = await assignCustomSubdomainAlias({
-                vercelProjectId: profile.vercel_project_id,
-                deploymentId,
-                appName: proj.name,
-                appId: projectId,
-              });
-              if (aliasUrl) finalUrl = aliasUrl;
-            }
+          if (profile?.vercel_project_id && proj?.name) {
+            aliasUrl = await assignCustomSubdomainAlias({
+              vercelProjectId: profile.vercel_project_id,
+              deploymentId,
+              appName: proj.name,
+              appId: projectId,
+            });
+            if (aliasUrl) finalUrl = aliasUrl;
           }
-
-          await supabase
-            .from("projects")
-            .update({
-              deploy_url: finalUrl,
-              deploy_alias: aliasUrl ?? undefined,
-              status: status.readyState === "READY" ? "deployed" : "error",
-              updated_at: new Date().toISOString(),
-            })
-            .eq("id", projectId)
-            .eq("user_id", user.id);
         }
+
+        await supabase
+          .from("projects")
+          .update({
+            deploy_url: finalUrl,
+            deploy_alias: aliasUrl ?? undefined,
+            status: status.readyState === "READY" ? "deployed" : "error",
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", projectId)
+          .eq("user_id", userId);
       }
     }
 
@@ -273,6 +292,11 @@ export async function GET(request: Request) {
 }
 
 export async function DELETE(request: Request) {
+  const auth = await requireAuthenticatedUser(
+    "Please sign in to delete deployments."
+  );
+  if (!auth.ok) return auth.response;
+
   if (!isVercelConfigured()) {
     return NextResponse.json(
       { error: "VERCEL_API_TOKEN is not configured." },
@@ -291,28 +315,39 @@ export async function DELETE(request: Request) {
     }
 
     const { projectId, deploymentId } = parsed.data;
+    const ownership = await verifyProjectAndSandboxOwnership({
+      supabase: auth.supabase,
+      userId: auth.userId,
+      isAdmin: auth.isAdmin,
+      projectId,
+    });
+    if (!ownership.ok) return ownership.response;
+
+    if (
+      ownership.project?.vercel_deployment_id &&
+      ownership.project.vercel_deployment_id !== deploymentId &&
+      !auth.isAdmin
+    ) {
+      return NextResponse.json(
+        { error: "Deployment does not belong to this project." },
+        { status: 403 }
+      );
+    }
+
     await deleteSingleAppDeployment(deploymentId);
 
-    if (UUID_REGEX.test(projectId)) {
-      const supabase = await createServerSupabaseClient();
-      if (supabase) {
-        const {
-          data: { user },
-        } = await supabase.auth.getUser();
-        if (user) {
-          await supabase
-            .from("projects")
-            .update({
-              vercel_deployment_id: null,
-              deploy_alias: null,
-              deploy_url: null,
-              status: "ready",
-              updated_at: new Date().toISOString(),
-            })
-            .eq("id", projectId)
-            .eq("user_id", user.id);
-        }
-      }
+    if (UUID_REGEX.test(projectId) && auth.supabase && auth.userId) {
+      await auth.supabase
+        .from("projects")
+        .update({
+          vercel_deployment_id: null,
+          deploy_alias: null,
+          deploy_url: null,
+          status: "ready",
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", projectId)
+        .eq("user_id", auth.userId);
     }
 
     return NextResponse.json({ ok: true });

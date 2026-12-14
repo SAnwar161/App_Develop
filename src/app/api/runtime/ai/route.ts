@@ -35,12 +35,16 @@ const runtimeAiSchema = z.object({
   maxOutputTokens: z.number().int().min(32).max(2048).optional(),
 });
 
-// Simple sliding-window rate limiter per projectId (30 requests/minute)
+// Sliding-window rate limiter per projectId (30 requests/minute).
+// Uses Supabase credit_ledger when available so limits persist across serverless instances,
+// with an in-memory fallback for local dev or non-UUID project IDs.
 const rateWindow = new Map<string, number[]>();
 const WINDOW_MS = 60_000;
 const MAX_REQUESTS_PER_WINDOW = 30;
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function checkRateLimit(projectId: string): boolean {
+function checkInMemoryRateLimit(projectId: string): boolean {
   const now = Date.now();
   const recent = (rateWindow.get(projectId) ?? []).filter(
     (ts) => now - ts < WINDOW_MS
@@ -52,6 +56,29 @@ function checkRateLimit(projectId: string): boolean {
   recent.push(now);
   rateWindow.set(projectId, recent);
   return true;
+}
+
+async function checkDistributedRateLimit(projectId: string): Promise<boolean> {
+  if (!checkInMemoryRateLimit(projectId)) {
+    return false;
+  }
+  if (!UUID_REGEX.test(projectId)) {
+    return true;
+  }
+  const admin = createAdminSupabaseClient();
+  if (!admin) return true;
+
+  const sinceIso = new Date(Date.now() - WINDOW_MS).toISOString();
+  const { count, error } = await admin
+    .from("credit_ledger")
+    .select("id", { count: "exact", head: true })
+    .eq("project_id", projectId)
+    .gte("created_at", sinceIso);
+
+  if (error || typeof count !== "number") {
+    return true;
+  }
+  return count < MAX_REQUESTS_PER_WINDOW;
 }
 
 export async function OPTIONS() {
@@ -82,7 +109,7 @@ export async function POST(request: Request) {
       );
     }
 
-    if (!checkRateLimit(projectId)) {
+    if (!(await checkDistributedRateLimit(projectId))) {
       return NextResponse.json(
         { error: "Rate limit exceeded (30 requests/min per app). Try again shortly." },
         { status: 429, headers: CORS_HEADERS }

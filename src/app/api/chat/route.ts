@@ -20,6 +20,11 @@ import {
 } from "@/lib/ai/prompts";
 import { getAppTypePreset } from "@/lib/app-types";
 import {
+  requireAuthenticatedUser,
+  UUID_REGEX,
+  verifyProjectAndSandboxOwnership,
+} from "@/lib/auth/api-guard";
+import {
   deductCredits,
   extractTokenUsage,
   getUserCreditBalance,
@@ -418,51 +423,55 @@ export async function POST(request: Request) {
       });
     }
 
-    const supabase = await createServerSupabaseClient();
-    let authedUserId: string | null = null;
+    const auth = await requireAuthenticatedUser(
+      "Please sign in to build or edit apps with Auto (RouteLLM)."
+    );
+    if (!auth.ok) return auth.response;
+
+    const { supabase, userId: authedUserId, isAdmin } = auth;
     let existingSnapshotKey: string | null = null;
-    const isUuid =
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-        projectId
-      );
+    const isUuid = UUID_REGEX.test(projectId);
 
-    if (supabase) {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (user) {
-        authedUserId = user.id;
+    const ownership = await verifyProjectAndSandboxOwnership({
+      supabase,
+      userId: authedUserId,
+      isAdmin,
+      projectId,
+      sandboxId,
+      allowUnlinkedSandbox: true,
+    });
+    if (!ownership.ok) return ownership.response;
 
-        // Enforce real credit balance before spending AI tokens
-        const balanceInfo = await getUserCreditBalance(user.id);
-        if (balanceInfo && balanceInfo.creditBalance <= 0) {
-          return NextResponse.json(
-            {
-              error:
-                "You have 0 build credits remaining. Upgrade to Pro on /billing to continue building.",
-              code: "OUT_OF_CREDITS",
-            },
-            { status: 402 }
-          );
-        }
+    // Never allow a client to attach to someone else's sandboxId
+    const safeSandboxId =
+      !supabase || isAdmin
+        ? sandboxId
+        : ownership.project?.sandbox_id ?? null;
 
-        if (isUuid) {
-          const { data: proj } = await supabase
-            .from("projects")
-            .select("snapshot_key")
-            .eq("id", projectId)
-            .eq("user_id", user.id)
-            .single();
-          existingSnapshotKey = proj?.snapshot_key ?? null;
+    if (supabase && authedUserId) {
+      // Enforce real credit balance before spending AI tokens
+      const balanceInfo = await getUserCreditBalance(authedUserId);
+      if (balanceInfo && balanceInfo.creditBalance <= 0) {
+        return NextResponse.json(
+          {
+            error:
+              "You have 0 build credits remaining. Upgrade to Pro on /billing to continue building.",
+            code: "OUT_OF_CREDITS",
+          },
+          { status: 402 }
+        );
+      }
 
-          if (latestUserMessage) {
-            await supabase.from("messages").insert({
-              project_id: projectId,
-              user_id: user.id,
-              role: "user",
-              content: latestUserMessage.content,
-            });
-          }
+      if (isUuid) {
+        existingSnapshotKey = ownership.project?.snapshot_key ?? null;
+
+        if (latestUserMessage) {
+          await supabase.from("messages").insert({
+            project_id: projectId,
+            user_id: authedUserId,
+            role: "user",
+            content: latestUserMessage.content,
+          });
         }
       }
     }
@@ -542,7 +551,7 @@ export async function POST(request: Request) {
           );
           const activeSandboxSession = await getOrCreateSandbox(
             projectId,
-            sandboxId,
+            safeSandboxId,
             existingSnapshotKey
           );
           const { sandbox } = activeSandboxSession;

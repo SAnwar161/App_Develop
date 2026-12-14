@@ -19,7 +19,11 @@ import {
 } from "@/lib/sandbox/e2b";
 import { saveProjectSnapshot } from "@/lib/sandbox/snapshot";
 import { getProjectEnvMap, syncEnvVarsToSandbox } from "@/lib/env/project-env";
-import { createServerSupabaseClient } from "@/lib/supabase/server";
+import {
+  requireAuthenticatedUser,
+  UUID_REGEX,
+  verifyProjectAndSandboxOwnership,
+} from "@/lib/auth/api-guard";
 
 export const maxDuration = 300;
 
@@ -85,19 +89,12 @@ const sandboxActionSchema = z.discriminatedUnion("action", [
   }),
 ]);
 
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-async function getAuthedUserId() {
-  const supabase = await createServerSupabaseClient();
-  if (!supabase) return { supabase: null, userId: null };
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  return { supabase, userId: user?.id ?? null };
-}
-
 export async function POST(request: Request) {
+  const auth = await requireAuthenticatedUser(
+    "Please sign in to boot or interact with cloud sandboxes."
+  );
+  if (!auth.ok) return auth.response;
+
   if (!isE2BConfigured()) {
     return NextResponse.json(
       { error: "E2B_API_KEY is not configured in .env.local." },
@@ -117,13 +114,28 @@ export async function POST(request: Request) {
     }
 
     const input = parsed.data;
+    const { supabase, userId, isAdmin } = auth;
 
     if (input.action === "boot") {
-      let resolvedSnapshotKey = input.snapshotKey ?? null;
+      const ownership = await verifyProjectAndSandboxOwnership({
+        supabase,
+        userId,
+        isAdmin,
+        projectId: input.projectId,
+        sandboxId: input.sandboxId,
+        allowUnlinkedSandbox: true,
+      });
+      if (!ownership.ok) return ownership.response;
+
+      let resolvedSnapshotKey =
+        input.snapshotKey ?? ownership.project?.snapshot_key ?? null;
       const isUuid = UUID_REGEX.test(input.projectId);
-      const { supabase, userId } = isUuid
-        ? await getAuthedUserId()
-        : { supabase: null, userId: null };
+
+      // Never allow a client to attach to someone else's sandboxId during boot
+      const safeSandboxId =
+        !supabase || isAdmin
+          ? input.sandboxId
+          : ownership.project?.sandbox_id ?? null;
 
       if (supabase && userId && isUuid && !resolvedSnapshotKey) {
         const { data: proj } = await supabase
@@ -139,7 +151,7 @@ export async function POST(request: Request) {
 
       const session = await getOrCreateSandbox(
         input.projectId,
-        input.sandboxId,
+        safeSandboxId,
         resolvedSnapshotKey
       );
 
@@ -185,6 +197,15 @@ export async function POST(request: Request) {
       });
     }
 
+    const ownership = await verifyProjectAndSandboxOwnership({
+      supabase,
+      userId,
+      isAdmin,
+      projectId: "projectId" in input ? input.projectId : null,
+      sandboxId: input.sandboxId,
+    });
+    if (!ownership.ok) return ownership.response;
+
     const session = await connectExistingSandbox(input.sandboxId);
     if (!session) {
       return NextResponse.json(
@@ -225,16 +246,13 @@ export async function POST(request: Request) {
       const history = await getGitHistory(session.sandbox);
 
       let snapshotSaved = false;
-      if (UUID_REGEX.test(input.projectId)) {
-        const { userId } = await getAuthedUserId();
-        if (userId) {
-          const snap = await saveProjectSnapshot(
-            session.sandbox,
-            userId,
-            input.projectId
-          );
-          snapshotSaved = Boolean(snap);
-        }
+      if (UUID_REGEX.test(input.projectId) && userId) {
+        const snap = await saveProjectSnapshot(
+          session.sandbox,
+          userId,
+          input.projectId
+        );
+        snapshotSaved = Boolean(snap);
       }
 
       return NextResponse.json({
@@ -267,16 +285,13 @@ export async function POST(request: Request) {
       ]);
 
       let snapshotSaved = false;
-      if (UUID_REGEX.test(input.projectId)) {
-        const { userId } = await getAuthedUserId();
-        if (userId) {
-          const snap = await saveProjectSnapshot(
-            session.sandbox,
-            userId,
-            input.projectId
-          );
-          snapshotSaved = Boolean(snap);
-        }
+      if (UUID_REGEX.test(input.projectId) && userId) {
+        const snap = await saveProjectSnapshot(
+          session.sandbox,
+          userId,
+          input.projectId
+        );
+        snapshotSaved = Boolean(snap);
       }
 
       return NextResponse.json({
@@ -300,7 +315,6 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
-      const { userId } = await getAuthedUserId();
       if (!userId) {
         return NextResponse.json(
           { error: "Sign in to save snapshots to Supabase Storage." },

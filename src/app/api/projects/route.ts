@@ -77,18 +77,13 @@ export async function POST(request: Request) {
     } = await supabase.auth.getUser();
 
     if (!user) {
-      return NextResponse.json({
-        mode: "local",
-        project: {
-          id: `local-${Date.now()}`,
-          name: parsed.data.name,
-          initial_prompt: parsed.data.initialPrompt,
-          status: "interviewing",
-          preview_url: null,
-          deploy_url: null,
-          updated_at: new Date().toISOString(),
+      return NextResponse.json(
+        {
+          error: "Please sign in to create a project and start building.",
+          code: "AUTH_REQUIRED",
         },
-      });
+        { status: 401 }
+      );
     }
 
     const { data, error } = await supabase

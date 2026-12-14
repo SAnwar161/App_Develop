@@ -126,6 +126,10 @@ export function PromptLauncher({
       });
 
       const data = await res.json();
+      if (res.status === 401 && data.code === "AUTH_REQUIRED") {
+        router.push("/login?next=/");
+        return;
+      }
       if (!res.ok) {
         throw new Error(data.error || "Failed to start project");
       }

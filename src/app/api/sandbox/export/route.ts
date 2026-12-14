@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 import {
+  requireAuthenticatedUser,
+  verifyProjectAndSandboxOwnership,
+} from "@/lib/auth/api-guard";
+import {
   getUserPlanAccess,
   PRO_EXPORT_GATE_MESSAGE,
 } from "@/lib/billing/plan-access";
@@ -12,6 +16,11 @@ import {
 export const maxDuration = 60;
 
 export async function GET(request: Request) {
+  const auth = await requireAuthenticatedUser(
+    "Please sign in to export project source code."
+  );
+  if (!auth.ok) return auth.response;
+
   const access = await getUserPlanAccess();
   if (!access.canExportCode) {
     return NextResponse.json(
@@ -29,6 +38,7 @@ export async function GET(request: Request) {
 
   const { searchParams } = new URL(request.url);
   const sandboxId = searchParams.get("sandboxId")?.trim();
+  const projectId = searchParams.get("projectId")?.trim() || null;
   const rawName = searchParams.get("name")?.trim() || "appforge-app";
 
   if (!sandboxId) {
@@ -37,6 +47,15 @@ export async function GET(request: Request) {
       { status: 400 }
     );
   }
+
+  const ownership = await verifyProjectAndSandboxOwnership({
+    supabase: auth.supabase,
+    userId: auth.userId,
+    isAdmin: auth.isAdmin,
+    projectId,
+    sandboxId,
+  });
+  if (!ownership.ok) return ownership.response;
 
   const safeSlug =
     rawName

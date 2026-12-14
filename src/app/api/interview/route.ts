@@ -4,6 +4,7 @@ import { z } from "zod";
 import { resolveModel } from "@/lib/ai/models";
 import { INTERVIEW_SYSTEM_PROMPT } from "@/lib/ai/prompts";
 import { getAppTypePreset } from "@/lib/app-types";
+import { requireAuthenticatedUser } from "@/lib/auth/api-guard";
 import {
   deductCredits,
   extractTokenUsage,
@@ -91,6 +92,11 @@ function buildFallbackQuestions(prompt: string): {
 }
 
 export async function POST(request: Request) {
+  const auth = await requireAuthenticatedUser(
+    "Please sign in to start a clarifying interview and build your app."
+  );
+  if (!auth.ok) return auth.response;
+
   try {
     const body = await request.json();
     const parsed = requestSchema.safeParse(body);

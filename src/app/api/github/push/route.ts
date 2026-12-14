@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
+  requireAuthenticatedUser,
+  UUID_REGEX,
+  verifyProjectAndSandboxOwnership,
+} from "@/lib/auth/api-guard";
+import {
   getUserPlanAccess,
   PRO_EXPORT_GATE_MESSAGE,
 } from "@/lib/billing/plan-access";
@@ -13,9 +18,6 @@ import { connectExistingSandbox, isE2BConfigured } from "@/lib/sandbox/e2b";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
 export const maxDuration = 120;
-
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const pushSchema = z.object({
   projectId: z.string().min(1),
@@ -65,6 +67,11 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const auth = await requireAuthenticatedUser(
+    "Please sign in to push your project to GitHub."
+  );
+  if (!auth.ok) return auth.response;
+
   const access = await getUserPlanAccess();
   if (!access.canExportCode) {
     return NextResponse.json(
@@ -101,6 +108,15 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+
+    const ownership = await verifyProjectAndSandboxOwnership({
+      supabase: auth.supabase,
+      userId: auth.userId,
+      isAdmin: auth.isAdmin,
+      projectId: parsed.data.projectId,
+      sandboxId: parsed.data.sandboxId,
+    });
+    if (!ownership.ok) return ownership.response;
 
     const session = await connectExistingSandbox(parsed.data.sandboxId);
     if (!session) {
