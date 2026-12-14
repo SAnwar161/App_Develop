@@ -42,6 +42,7 @@ import { getAppTypePreset, type AppBuildType } from "@/lib/app-types";
 import { compressImageFile } from "@/lib/image-utils";
 import { STARTER_WORKSPACE_FILES } from "@/lib/starter-files";
 import { EnvVarsModal } from "@/components/workspace/EnvVarsModal";
+import { ExpoExportModal } from "@/components/workspace/ExpoExportModal";
 import { GitHubPushModal } from "@/components/workspace/GitHubPushModal";
 import { QrPreviewPopover } from "@/components/workspace/QrPreviewPopover";
 import type {
@@ -143,6 +144,7 @@ export function WorkspaceIDE({
   const [showEnvModal, setShowEnvModal] = useState(false);
   const [envVarCount, setEnvVarCount] = useState(0);
   const [showGitHubModal, setShowGitHubModal] = useState(false);
+  const [showExpoModal, setShowExpoModal] = useState(false);
 
   // Phase 4: 1-Vercel-Project-per-User deployment state
   const [showDeployMenu, setShowDeployMenu] = useState(false);
@@ -1386,6 +1388,17 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
           >
             <GitBranch className="h-3.5 w-3.5 text-sky-400" />
             <span className="hidden md:inline">GitHub</span>
+          </button>
+
+          {/* Expo Mobile Store Export (Play Store & iOS App Store) */}
+          <button
+            type="button"
+            onClick={() => setShowExpoModal(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-slate-300 transition hover:border-emerald-500/60 hover:text-white"
+            title="Download or push Expo EAS project for Google Play Store & Apple App Store"
+          >
+            <Smartphone className="h-3.5 w-3.5 text-emerald-400" />
+            <span className="hidden lg:inline">Expo iOS/Android</span>
           </button>
 
           {/* Phase 4: 1-Vercel-Project-per-User Deploy */}
@@ -2686,6 +2699,20 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
         onPushed={(repoUrl) => {
           appendLog(`Pushed generated app to GitHub: ${repoUrl}`);
           showToast("Pushed app to GitHub repository!");
+        }}
+      />
+
+      {/* Expo Play Store & iOS App Store Export Modal */}
+      <ExpoExportModal
+        open={showExpoModal}
+        onClose={() => setShowExpoModal(false)}
+        projectName={projectName}
+        deployUrl={deployUrl}
+        previewUrl={previewUrl}
+        isGame={initialAppType === "game-2d-3d"}
+        onSuccess={(msg) => {
+          appendLog(msg);
+          showToast(msg);
         }}
       />
 
