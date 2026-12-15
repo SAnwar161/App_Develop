@@ -14,6 +14,13 @@ export async function POST(request: Request) {
   );
   if (!auth.ok) return auth.response;
 
+  if (!auth.isAdmin) {
+    return NextResponse.json(
+      { error: "Only platform administrators can manage Marketplace payouts." },
+      { status: 403 }
+    );
+  }
+
   if (!isStripeConfigured()) {
     return NextResponse.json(
       {

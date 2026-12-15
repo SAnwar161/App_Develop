@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { TopNav } from "@/components/TopNav";
 import { ProjectCard } from "@/components/dashboard/ProjectCard";
+import { getAdminAccess } from "@/lib/admin/auth";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type { ProjectRecord } from "@/lib/types";
 import {
@@ -22,11 +23,15 @@ export default async function DashboardPage() {
   let vercelProjectName: string | null = null;
   let plan = "free";
   let trialEndsAt: string | null = null;
+  let isAdmin = false;
 
   if (supabase) {
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const [{ data: authData }, adminAccess] = await Promise.all([
+      supabase.auth.getUser(),
+      getAdminAccess(),
+    ]);
+    const user = authData.user;
+    isAdmin = adminAccess.isAdmin;
 
     if (user) {
       userEmail = user.email ?? null;
@@ -187,7 +192,11 @@ export default async function DashboardPage() {
         ) : (
           <div className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {projects.map((project) => (
-              <ProjectCard key={project.id} project={project} />
+              <ProjectCard
+                key={project.id}
+                project={project}
+                canSellOnMarketplace={isAdmin}
+              />
             ))}
           </div>
         )}

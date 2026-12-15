@@ -24,6 +24,13 @@ export async function GET(request: Request) {
   );
   if (!auth.ok) return auth.response;
 
+  if (!auth.isAdmin) {
+    return NextResponse.json(
+      { error: "Only platform administrators can manage Marketplace listings." },
+      { status: 403 }
+    );
+  }
+
   const { searchParams } = new URL(request.url);
   const projectId = searchParams.get("projectId")?.trim() || "";
   if (!UUID_REGEX.test(projectId) || !auth.supabase || !auth.userId) {
@@ -66,6 +73,13 @@ export async function POST(request: Request) {
     "Please sign in to publish your app on the Marketplace."
   );
   if (!auth.ok) return auth.response;
+
+  if (!auth.isAdmin) {
+    return NextResponse.json(
+      { error: "Only platform administrators can publish apps to the Marketplace." },
+      { status: 403 }
+    );
+  }
 
   if (!auth.supabase || !auth.userId) {
     return NextResponse.json(
@@ -189,6 +203,13 @@ export async function DELETE(request: Request) {
     "Please sign in to unlist a marketplace item."
   );
   if (!auth.ok) return auth.response;
+
+  if (!auth.isAdmin) {
+    return NextResponse.json(
+      { error: "Only platform administrators can remove Marketplace listings." },
+      { status: 403 }
+    );
+  }
 
   const { searchParams } = new URL(request.url);
   const projectId = searchParams.get("projectId")?.trim() || "";

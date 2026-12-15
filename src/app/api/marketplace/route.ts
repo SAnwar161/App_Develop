@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getAdminAccess } from "@/lib/admin/auth";
 import { VALID_APP_TYPES, type AppBuildType } from "@/lib/app-types";
 import {
   isStripeConfigured,
@@ -59,12 +60,15 @@ export async function GET(request: Request) {
 
   // Optional signed-in viewer context
   let viewerId: string | null = null;
+  let viewerIsAdmin = false;
   const supabase = await createServerSupabaseClient();
   if (supabase) {
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    viewerId = user?.id ?? null;
+    const [{ data: authData }, adminAccess] = await Promise.all([
+      supabase.auth.getUser(),
+      getAdminAccess(),
+    ]);
+    viewerId = authData.user?.id ?? null;
+    viewerIsAdmin = adminAccess.isAdmin;
   }
 
   const { searchParams } = new URL(request.url);
@@ -217,36 +221,38 @@ export async function GET(request: Request) {
         ? profileRow.email.split("@")[0]
         : "You";
 
-    seller = {
-      authenticated: true,
-      connectAccountId,
-      connectOnboarded,
-      totalSales: (sellerSalesRows ?? []).length,
-      grossRevenueCents,
-      netEarningsCents,
-      myListings: (myListingRows ?? []).map((row) => ({
-        id: row.id,
-        projectId: row.project_id,
-        sellerId: row.seller_id,
-        sellerHandle: viewerHandle,
-        title: row.title,
-        tagline: row.tagline ?? "",
-        description: row.description ?? "",
-        appType: VALID_APP_TYPES.includes(row.app_type as AppBuildType)
-          ? (row.app_type as AppBuildType)
-          : "web-app",
-        listingType: row.listing_type === "free" ? "free" : "one_time",
-        priceCents: row.price_cents ?? 0,
-        previewUrl: row.preview_url ?? null,
-        supportEmail: row.support_email ?? null,
-        tags: Array.isArray(row.tags) ? row.tags : [],
-        salesCount: row.sales_count ?? 0,
-        status: row.status,
-        updatedAt: row.updated_at,
-        isOwnedByViewer: true,
-        purchasedClonedProjectId: null,
-      })),
-    };
+    if (viewerIsAdmin) {
+      seller = {
+        authenticated: true,
+        connectAccountId,
+        connectOnboarded,
+        totalSales: (sellerSalesRows ?? []).length,
+        grossRevenueCents,
+        netEarningsCents,
+        myListings: (myListingRows ?? []).map((row) => ({
+          id: row.id,
+          projectId: row.project_id,
+          sellerId: row.seller_id,
+          sellerHandle: viewerHandle,
+          title: row.title,
+          tagline: row.tagline ?? "",
+          description: row.description ?? "",
+          appType: VALID_APP_TYPES.includes(row.app_type as AppBuildType)
+            ? (row.app_type as AppBuildType)
+            : "web-app",
+          listingType: row.listing_type === "free" ? "free" : "one_time",
+          priceCents: row.price_cents ?? 0,
+          previewUrl: row.preview_url ?? null,
+          supportEmail: row.support_email ?? null,
+          tags: Array.isArray(row.tags) ? row.tags : [],
+          salesCount: row.sales_count ?? 0,
+          status: row.status,
+          updatedAt: row.updated_at,
+          isOwnedByViewer: true,
+          purchasedClonedProjectId: null,
+        })),
+      };
+    }
   }
 
   const listings: MarketplaceListingDTO[] = (listingRows ?? []).map((row) => ({
@@ -276,6 +282,8 @@ export async function GET(request: Request) {
     {
       migrationReady: true,
       stripeConfigured,
+      authenticated: Boolean(viewerId),
+      isAdmin: viewerIsAdmin,
       listings,
       purchases,
       seller,

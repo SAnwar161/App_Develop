@@ -82,6 +82,8 @@ export function GalleryClient() {
   const [communityItems, setCommunityItems] = useState<GalleryItem[]>([]);
   const [purchases, setPurchases] = useState<MarketplacePurchaseDTO[]>([]);
   const [seller, setSeller] = useState<SellerSummary | null>(null);
+  const [authenticated, setAuthenticated] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [stripeConfigured, setStripeConfigured] = useState(false);
   const [migrationReady, setMigrationReady] = useState(true);
 
@@ -105,6 +107,12 @@ export function GalleryClient() {
 
       setMigrationReady(Boolean(mktData?.migrationReady));
       setStripeConfigured(Boolean(mktData?.stripeConfigured));
+      setAuthenticated(Boolean(mktData?.authenticated));
+      const adminFlag = Boolean(mktData?.isAdmin);
+      setIsAdmin(adminFlag);
+      if (!adminFlag) {
+        setActiveTab((prev) => (prev === "seller" ? "browse" : prev));
+      }
       if (Array.isArray(mktData?.listings)) {
         setMarketplaceListings(mktData.listings as MarketplaceListingDTO[]);
       }
@@ -309,17 +317,26 @@ export function GalleryClient() {
         <div>
           <div className="mb-1.5 inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-emerald-300">
             <Store className="h-3.5 w-3.5" />
-            AppForge Marketplace • Buy, Sell &amp; 1-Click Remix
+            AppForge Marketplace • Curated Apps &amp; 1-Click Remix
           </div>
           <h1 className="text-2xl font-bold text-white">App Marketplace</h1>
           <p className="mt-1 text-xs text-slate-400">
-            Test live previews before buying. Purchase full-stack apps with
-            instant workspace cloning &amp; source download — or list your own
-            apps from{" "}
-            <Link href="/dashboard" className="text-indigo-300 hover:underline">
-              Projects → Sell
-            </Link>{" "}
-            and earn 85%.
+            Test live previews before buying. Unlock curated full-stack apps
+            with instant workspace cloning &amp; source download, or remix free
+            community blueprints in 1 click.
+            {isAdmin && (
+              <>
+                {" "}
+                Admin:{" "}
+                <Link
+                  href="/dashboard"
+                  className="text-emerald-300 hover:underline"
+                >
+                  Projects → Sell
+                </Link>{" "}
+                to publish new Marketplace apps.
+              </>
+            )}
           </p>
         </div>
 
@@ -369,23 +386,25 @@ export function GalleryClient() {
               </span>
             )}
           </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("seller")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              activeTab === "seller"
-                ? "bg-surface text-white"
-                : "text-slate-400 hover:bg-panel hover:text-white"
-            }`}
-          >
-            <TrendingUp className="h-3.5 w-3.5 text-amber-400" />
-            Seller Hub
-            {seller && seller.myListings.length > 0 && (
-              <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[10px] text-emerald-300">
-                {seller.myListings.length}
-              </span>
-            )}
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setActiveTab("seller")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                activeTab === "seller"
+                  ? "bg-surface text-white"
+                  : "text-slate-400 hover:bg-panel hover:text-white"
+              }`}
+            >
+              <TrendingUp className="h-3.5 w-3.5 text-amber-400" />
+              Seller Hub (Admin)
+              {seller && seller.myListings.length > 0 && (
+                <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                  {seller.myListings.length}
+                </span>
+              )}
+            </button>
+          )}
         </div>
 
         {activeTab === "browse" && (
@@ -482,7 +501,9 @@ export function GalleryClient() {
             filteredFreeGallery.length === 0 ? (
             <div className="mt-10 rounded-2xl border border-dashed border-border bg-panel/50 p-12 text-center text-xs text-slate-400">
               {priceFilter === "paid"
-                ? "No paid creator apps listed yet — be the first! Open Projects → Sell to list your app and earn 85%."
+                ? isAdmin
+                  ? "No curated paid apps listed yet. Open Projects → Sell to publish your first Marketplace app."
+                  : "Curated paid apps are coming soon — explore Free Remix apps in the meantime!"
                 : "No apps matched your filter. Try clearing the search box."}
             </div>
           ) : (
@@ -689,7 +710,7 @@ export function GalleryClient() {
       {/* TAB 2: MY PURCHASES */}
       {activeTab === "purchases" && (
         <div className="mt-6">
-          {!seller?.authenticated ? (
+          {!authenticated ? (
             <div className="rounded-2xl border border-dashed border-border bg-panel/60 p-10 text-center">
               <ShoppingBag className="mx-auto h-8 w-8 text-slate-500" />
               <h2 className="mt-3 text-sm font-semibold text-white">
@@ -781,8 +802,8 @@ export function GalleryClient() {
         </div>
       )}
 
-      {/* TAB 3: SELLER HUB */}
-      {activeTab === "seller" && (
+      {/* TAB 3: SELLER HUB (ADMIN ONLY) */}
+      {activeTab === "seller" && isAdmin && (
         <div className="mt-6 space-y-6">
           {!migrationReady && (
             <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-200">

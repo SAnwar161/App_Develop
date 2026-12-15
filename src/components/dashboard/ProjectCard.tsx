@@ -19,9 +19,13 @@ import type { ProjectRecord } from "@/lib/types";
 
 interface ProjectCardProps {
   project: ProjectRecord;
+  canSellOnMarketplace?: boolean;
 }
 
-export function ProjectCard({ project }: ProjectCardProps) {
+export function ProjectCard({
+  project,
+  canSellOnMarketplace = false,
+}: ProjectCardProps) {
   const router = useRouter();
   const [name, setName] = useState(project.name);
   const [renaming, setRenaming] = useState(false);
@@ -281,23 +285,25 @@ export function ProjectCard({ project }: ProjectCardProps) {
               Updated {new Date(project.updated_at).toLocaleDateString()}
             </span>
             <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setShowSellModal(true)}
-                className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold transition ${
-                  marketplaceListed
-                    ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
-                    : "border-border bg-canvas text-slate-300 hover:border-emerald-500/50 hover:text-emerald-300"
-                }`}
-                title="List this app for sale (or free) on the AppForge Marketplace"
-              >
-                <Store className="h-2.5 w-2.5" />
-                {marketplaceListed
-                  ? marketplacePriceCents > 0
-                    ? `$${Math.round(marketplacePriceCents / 100)}`
-                    : "Listed"
-                  : "Sell"}
-              </button>
+              {canSellOnMarketplace && (
+                <button
+                  type="button"
+                  onClick={() => setShowSellModal(true)}
+                  className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                    marketplaceListed
+                      ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+                      : "border-border bg-canvas text-slate-300 hover:border-emerald-500/50 hover:text-emerald-300"
+                  }`}
+                  title="Admin: List this app on the AppForge Marketplace"
+                >
+                  <Store className="h-2.5 w-2.5" />
+                  {marketplaceListed
+                    ? marketplacePriceCents > 0
+                      ? `$${Math.round(marketplacePriceCents / 100)}`
+                      : "Listed"
+                    : "Sell"}
+                </button>
+              )}
               <button
                 type="button"
                 disabled={togglingPublic}
@@ -374,19 +380,21 @@ export function ProjectCard({ project }: ProjectCardProps) {
         )}
       </div>
 
-      <ListOnMarketplaceModal
-        open={showSellModal}
-        onClose={() => setShowSellModal(false)}
-        projectId={project.id}
-        projectName={name}
-        initialPrompt={project.initial_prompt}
-        deployUrl={project.deploy_url ?? null}
-        onSaved={(listed, priceCents) => {
-          setMarketplaceListed(listed);
-          setMarketplacePriceCents(priceCents);
-          router.refresh();
-        }}
-      />
+      {canSellOnMarketplace && (
+        <ListOnMarketplaceModal
+          open={showSellModal}
+          onClose={() => setShowSellModal(false)}
+          projectId={project.id}
+          projectName={name}
+          initialPrompt={project.initial_prompt}
+          deployUrl={project.deploy_url ?? null}
+          onSaved={(listed, priceCents) => {
+            setMarketplaceListed(listed);
+            setMarketplacePriceCents(priceCents);
+            router.refresh();
+          }}
+        />
+      )}
     </div>
   );
 }
