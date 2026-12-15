@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { generateWithFailover } from "@/lib/ai/failover";
 import {
+  applyPatchHunksToContent,
   extractErrorMessage,
   parseAgentOutput,
 } from "@/lib/ai/file-parser";
@@ -13,12 +14,14 @@ import {
   ARCHITECT_SYSTEM_PROMPT,
   BACKEND_STAGE_SYSTEM_PROMPT,
   BUILDER_SYSTEM_PROMPT,
+  EDIT_SYSTEM_PROMPT,
   FRONTEND_STAGE_SYSTEM_PROMPT,
   PLAN_ONLY_SYSTEM_PROMPT,
 } from "@/lib/ai/prompts";
 import {
   assessMvpRichness,
   buildWorkspaceContext,
+  extractMentionedFilePaths,
   isStarterPageStillUnchanged,
   runLiveSmokeProbe,
   truncateText as truncate,
@@ -41,6 +44,7 @@ import {
   getOrCreateSandbox,
   isE2BConfigured,
   listAppFiles,
+  readAppFile,
   readDevLogs,
   safeRunCommand,
   startOrRestartDevServer,
@@ -104,6 +108,7 @@ export async function POST(request: Request) {
       parsed.data;
     const typePreset = getAppTypePreset(appType);
     const builderPromptForType = `${BUILDER_SYSTEM_PROMPT}\n\n=== TARGET BUILD TYPE: ${typePreset.label.toUpperCase()} ===\n${typePreset.builderGuidance}`;
+    const editPromptForType = `${EDIT_SYSTEM_PROMPT}\n\n=== TARGET APP TYPE: ${typePreset.label.toUpperCase()} ===\n${typePreset.builderGuidance}`;
     const latestUserMessage = [...messages]
       .reverse()
       .find((m) => m.role === "user");
@@ -282,22 +287,28 @@ export async function POST(request: Request) {
             })
           );
 
-          // 2. Read full workspace context (plus compact fallback for Groq failover)
+          // 2. Read query-aware workspace context (prioritizing files relevant to the user's request)
           const ctxStepId = `ctx-${Date.now()}`;
           emitStep({
             id: ctxStepId,
             toolName: "read_context",
-            label: "Reading full workspace files",
+            label:
+              task === "scaffold"
+                ? "Reading full workspace files"
+                : "Scanning workspace for relevant files...",
             status: "running",
           });
+          const initialQuery = latestUserMessage?.content ?? "";
           let [workspaceContext, compactWorkspaceContext] = await Promise.all([
-            buildWorkspaceContext(sandbox, "full"),
-            buildWorkspaceContext(sandbox, "compact"),
+            buildWorkspaceContext(sandbox, "full", { userQuery: initialQuery }),
+            buildWorkspaceContext(sandbox, "compact", {
+              userQuery: initialQuery,
+            }),
           ]);
           emitStep({
             id: ctxStepId,
             toolName: "read_context",
-            label: "Loaded full workspace context",
+            label: "Loaded relevant workspace context",
             status: "done",
           });
 
@@ -322,6 +333,7 @@ export async function POST(request: Request) {
 
           let filesChanged = false;
           let prismaChanged = false;
+          let packageJsonChanged = false;
           let needsUiKitFiles = false;
           const requestedPackages = new Set<string>();
           let finalSummary = "";
@@ -336,11 +348,44 @@ export async function POST(request: Request) {
             three: ["three@0.170.0", "@types/three@0.170.0"],
           };
 
+          const trackFileEffects = (filePath: string, content: string) => {
+            filesChanged = true;
+            writtenFilePaths.add(filePath);
+            if (filePath.endsWith("schema.prisma")) {
+              prismaChanged = true;
+            }
+            if (filePath === "package.json") {
+              packageJsonChanged = true;
+              prismaChanged = true;
+            }
+            if (
+              content.includes("@/components/ui/") ||
+              content.includes("@/lib/utils") ||
+              content.includes("@/lib/auth") ||
+              content.includes("@/lib/media")
+            ) {
+              needsUiKitFiles = true;
+              requestedPackages.add("clsx");
+              requestedPackages.add("tailwind-merge");
+            }
+            for (const pkgName of Object.keys(AUTO_PACKAGE_VERSIONS)) {
+              const pkgRegex = new RegExp(
+                `from\\s+["']${pkgName}(?:/|["'])|require\\(["']${pkgName}["']\\)`
+              );
+              if (pkgRegex.test(content)) {
+                requestedPackages.add(pkgName);
+              }
+            }
+          };
+
           const applyParsedOutput = async (rawText: string) => {
             const parsedOut = parseAgentOutput(rawText);
             if (parsedOut.summary) {
               finalSummary = parsedOut.summary;
             }
+            const failedPatches: Array<{ path: string; failedSearch: string }> =
+              [];
+            let appliedChanges = 0;
 
             for (const delPath of parsedOut.deletes) {
               const delId = `del-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
@@ -353,6 +398,7 @@ export async function POST(request: Request) {
               try {
                 await deleteAppFile(sandbox, delPath);
                 filesChanged = true;
+                appliedChanges++;
                 emitStep({
                   id: delId,
                   toolName: "delete_file",
@@ -365,6 +411,67 @@ export async function POST(request: Request) {
                   toolName: "delete_file",
                   label: `Skipped ${delPath} (not found)`,
                   status: "done",
+                });
+              }
+            }
+
+            // Apply surgical <appforge_patch> edits first
+            for (const patch of parsedOut.patches) {
+              const patchId = `p-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+              emitStep({
+                id: patchId,
+                toolName: "write_file",
+                label: `Patching ${patch.path}`,
+                status: "running",
+              });
+              try {
+                const original = await readAppFile(sandbox, patch.path);
+                const applied = applyPatchHunksToContent(original, patch.hunks);
+                if (!applied.ok) {
+                  failedPatches.push({
+                    path: patch.path,
+                    failedSearch: applied.failedSearch ?? "",
+                  });
+                  emitStep({
+                    id: patchId,
+                    toolName: "write_file",
+                    label: `Retrying patch for ${patch.path} with exact file context`,
+                    status: "error",
+                  });
+                  continue;
+                }
+                let contentToWrite = applied.content;
+                if (
+                  patch.path === "src/app/layout.tsx" &&
+                  !contentToWrite.includes("__appforge-bridge.js") &&
+                  contentToWrite.includes("</body>")
+                ) {
+                  contentToWrite = contentToWrite.replace(
+                    "</body>",
+                    '        <script src="/__appforge-bridge.js" async />\n      </body>'
+                  );
+                }
+                await writeAppFile(sandbox, patch.path, contentToWrite);
+                trackFileEffects(patch.path, contentToWrite);
+                appliedChanges++;
+                emitStep({
+                  id: patchId,
+                  toolName: "write_file",
+                  label: `Patched ${patch.path} (${applied.appliedCount} edit${
+                    applied.appliedCount === 1 ? "" : "s"
+                  })`,
+                  status: "done",
+                });
+              } catch {
+                failedPatches.push({
+                  path: patch.path,
+                  failedSearch: "File does not exist yet — use <appforge_file> to create it.",
+                });
+                emitStep({
+                  id: patchId,
+                  toolName: "write_file",
+                  label: `Could not patch ${patch.path} (not found)`,
+                  status: "error",
                 });
               }
             }
@@ -389,32 +496,8 @@ export async function POST(request: Request) {
                 );
               }
               await writeAppFile(sandbox, file.path, contentToWrite);
-              filesChanged = true;
-              writtenFilePaths.add(file.path);
-              if (
-                file.path.endsWith("schema.prisma") ||
-                file.path.endsWith("package.json")
-              ) {
-                prismaChanged = true;
-              }
-              if (
-                file.content.includes("@/components/ui/") ||
-                file.content.includes("@/lib/utils") ||
-                file.content.includes("@/lib/auth") ||
-                file.content.includes("@/lib/media")
-              ) {
-                needsUiKitFiles = true;
-                requestedPackages.add("clsx");
-                requestedPackages.add("tailwind-merge");
-              }
-              for (const pkgName of Object.keys(AUTO_PACKAGE_VERSIONS)) {
-                const pkgRegex = new RegExp(
-                  `from\\s+["']${pkgName}(?:/|["'])|require\\(["']${pkgName}["']\\)`
-                );
-                if (pkgRegex.test(file.content)) {
-                  requestedPackages.add(pkgName);
-                }
-              }
+              trackFileEffects(file.path, contentToWrite);
+              appliedChanges++;
               emitStep({
                 id: writeId,
                 toolName: "write_file",
@@ -423,15 +506,22 @@ export async function POST(request: Request) {
               });
             }
 
-            return parsedOut;
+            return { ...parsedOut, failedPatches, appliedChanges };
           };
 
           // 3. Specialist Code Generation
-          // - For `scaffold`: 3-Stage Pipeline (Stage 1: Architect Blueprint -> Stage 2: Verified Backend & Rich Seed -> Stage 3: Dedicated Flagship Frontend)
-          // - For `edit` / `debug`: Full-Context Direct Pass with automatic continuation
+          // - Only run the 3-stage `scaffold` pipeline on a blank starter app (or explicit WOW rebuild)
+          // - Any edit on an already-built / restored / duplicated app uses fast surgical Edit Harness v2
           const conversationHistory = messages.slice(-8);
+          const isBlankStarter = await isStarterPageStillUnchanged(sandbox);
+          const wantsFullRebuild =
+            /upgrade this app to a flagship wow-factor|rebuild from scratch/i.test(
+              initialQuery
+            );
+          const useScaffoldPipeline =
+            task === "scaffold" && (isBlankStarter || wantsFullRebuild);
 
-          if (task === "scaffold") {
+          if (useScaffoldPipeline) {
             // === STAGE 1/3: ARCHITECT BLUEPRINT ===
             await sandbox.setTimeout(SANDBOX_TIMEOUT_MS).catch(() => {});
             const archId = `arch-${Date.now()}`;
@@ -682,7 +772,7 @@ export async function POST(request: Request) {
               ];
             }
           } else {
-            // === EDIT / DEBUG MODE: FULL-CONTEXT DIRECT PASS ===
+            // === EDIT / DEBUG MODE: SURGICAL PATCH + FULL-CONTEXT PASS ===
             let passMessages = [...conversationHistory];
 
             for (let pass = 1; pass <= 3; pass++) {
@@ -693,15 +783,15 @@ export async function POST(request: Request) {
                 toolName: "generate_code",
                 label:
                   pass === 1
-                    ? "Updating app with Auto (RouteLLM)..."
-                    : `Continuing update (pass ${pass}) — finishing remaining files...`,
+                    ? "Applying update with Auto (RouteLLM)..."
+                    : `Refining update (pass ${pass}) — completing remaining edits...`,
                 status: "running",
               });
 
               const genResult = await generateWithFailover({
                 primary: activeResolved,
-                system: `${builderPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${workspaceContext}`,
-                compactSystem: `${builderPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${compactWorkspaceContext}`,
+                system: `${editPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${workspaceContext}`,
+                compactSystem: `${editPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${compactWorkspaceContext}`,
                 messages: passMessages,
                 images: pass === 1 ? images : undefined,
                 onSwitch: onRouteSwitch(genStepId),
@@ -723,12 +813,14 @@ export async function POST(request: Request) {
 
               const parsedOut = await applyParsedOutput(genResult.text);
               const stillStarterPage = await isStarterPageStillUnchanged(sandbox);
+              const hasFailedPatches = parsedOut.failedPatches.length > 0;
               const zeroFilesOnThisPass =
-                parsedOut.writes.length === 0 && !filesChanged;
+                parsedOut.appliedChanges === 0 && !filesChanged;
 
               const needsContinuation =
                 genResult.finishReason === "length" ||
                 parsedOut.hasIncompleteTag ||
+                hasFailedPatches ||
                 zeroFilesOnThisPass ||
                 (filesChanged && stillStarterPage);
 
@@ -736,16 +828,34 @@ export async function POST(request: Request) {
                 break;
               }
 
+              const retryFocusFiles = [
+                ...parsedOut.failedPatches.map((p) => p.path),
+                ...(parsedOut.incompletePath ? [parsedOut.incompletePath] : []),
+              ];
               [workspaceContext, compactWorkspaceContext] = await Promise.all([
-                buildWorkspaceContext(sandbox, "full"),
-                buildWorkspaceContext(sandbox, "compact"),
+                buildWorkspaceContext(sandbox, "full", {
+                  userQuery: initialQuery,
+                  focusFiles: retryFocusFiles,
+                }),
+                buildWorkspaceContext(sandbox, "compact", {
+                  userQuery: initialQuery,
+                  focusFiles: retryFocusFiles,
+                }),
               ]);
               const writtenList = Array.from(writtenFilePaths).join(", ");
               const missingHint = parsedOut.incompletePath
                 ? `File \`${parsedOut.incompletePath}\` was cut off mid-output.`
                 : "";
+              const patchFailHint = hasFailedPatches
+                ? `These patches did not match the exact existing text:\n${parsedOut.failedPatches
+                    .map(
+                      (p) =>
+                        `- \`${p.path}\` (search did not match: ${p.failedSearch.slice(0, 120)}) — inspect the exact file content in the updated workspace snapshot and either re-emit an exact \`<appforge_patch>\` or output the complete \`<appforge_file path="${p.path}">\`.`
+                    )
+                    .join("\n")}`
+                : "";
               const zeroFileHint = zeroFilesOnThisPass
-                ? "CRITICAL: Your previous response wrote ZERO files! Wrap every modified file in `<appforge_file path=\"...\">...</appforge_file>` XML tags."
+                ? "CRITICAL: Your previous response changed ZERO files! Wrap edits in `<appforge_patch path=\"...\">` (SEARCH/REPLACE) or `<appforge_file path=\"...\">...</appforge_file>`."
                 : "";
               const pageHint = stillStarterPage
                 ? "`src/app/page.tsx` is still the starter splash page — write `src/app/page.tsx` now!"
@@ -755,11 +865,12 @@ export async function POST(request: Request) {
                 ...conversationHistory,
                 {
                   role: "user",
-                  content: `You already wrote these files: ${writtenList || "none"}.
+                  content: `You already updated these files: ${writtenList || "none"}.
 ${zeroFileHint}
+${patchFailHint}
 ${missingHint}
 ${pageHint}
-Output ONLY the remaining/updated \`<appforge_file path="...">...</appforge_file>\` blocks plus a brief 2-sentence summary.`,
+Output ONLY the remaining/updated \`<appforge_patch>\` or \`<appforge_file>\` blocks plus a brief 2-sentence summary.`,
                 },
               ];
             }
@@ -791,6 +902,31 @@ Output ONLY the remaining/updated \`<appforge_file path="...">...</appforge_file
                   await writeAppFile(sandbox, uiFile.path, uiFile.content);
                 }
               }
+            }
+
+            // Install dependencies if package.json was explicitly edited
+            if (packageJsonChanged) {
+              const pkgInstallId = `pkg-install-${Date.now()}`;
+              emitStep({
+                id: pkgInstallId,
+                toolName: "run_command",
+                label: "Installing updated package.json dependencies...",
+                status: "running",
+              });
+              const pkgRes = await safeRunCommand(
+                sandbox,
+                "npm install --no-audit --no-fund",
+                { timeoutMs: 120_000 }
+              );
+              emitStep({
+                id: pkgInstallId,
+                toolName: "run_command",
+                label:
+                  pkgRes.exitCode === 0
+                    ? "Installed updated dependencies"
+                    : "Dependency install finished with warnings",
+                status: pkgRes.exitCode === 0 ? "done" : "error",
+              });
             }
 
             // Auto-install any imported UI/chart/motion/3D packages missing from node_modules
@@ -890,6 +1026,46 @@ Output ONLY the remaining/updated \`<appforge_file path="...">...</appforge_file
 
               if (attempt === 3) break;
 
+              // Auto-install any missing npm modules reported directly by tsc before spending an AI retry
+              const missingModMatches = Array.from(
+                errOutput.matchAll(/Cannot find module ['"]([^'"./][^'"]*)['"]/g)
+              )
+                .map((m) => m[1])
+                .map((mod) =>
+                  mod.startsWith("@")
+                    ? mod.split("/").slice(0, 2).join("/")
+                    : mod.split("/")[0]
+                )
+                .filter(
+                  (pkg) =>
+                    pkg &&
+                    !pkg.startsWith("@/") &&
+                    !pkg.startsWith("node:") &&
+                    /^(?:@[a-z0-9-]+\/)?[a-z0-9][a-z0-9._-]*$/i.test(pkg)
+                );
+
+              if (missingModMatches.length > 0) {
+                const uniqueMissing = Array.from(new Set(missingModMatches)).slice(0, 4);
+                const autoModId = `auto-mod-${Date.now()}`;
+                emitStep({
+                  id: autoModId,
+                  toolName: "run_command",
+                  label: `Auto-installing missing package(s): ${uniqueMissing.join(", ")}...`,
+                  status: "running",
+                });
+                await safeRunCommand(
+                  sandbox,
+                  `npm install ${uniqueMissing.join(" ")} --no-audit --no-fund`,
+                  { timeoutMs: 120_000 }
+                );
+                emitStep({
+                  id: autoModId,
+                  toolName: "run_command",
+                  label: `Installed ${uniqueMissing.join(", ")}`,
+                  status: "done",
+                });
+              }
+
               const fixId = `fix-${attempt}-${Date.now()}`;
               emitStep({
                 id: fixId,
@@ -898,19 +1074,26 @@ Output ONLY the remaining/updated \`<appforge_file path="...">...</appforge_file
                 status: "running",
               });
 
+              const errorFocusFiles = extractMentionedFilePaths(errOutput);
               const [updatedContext, updatedCompactContext] = await Promise.all([
-                buildWorkspaceContext(sandbox, "full"),
-                buildWorkspaceContext(sandbox, "compact"),
+                buildWorkspaceContext(sandbox, "full", {
+                  userQuery: errOutput,
+                  focusFiles: errorFocusFiles,
+                }),
+                buildWorkspaceContext(sandbox, "compact", {
+                  userQuery: errOutput,
+                  focusFiles: errorFocusFiles,
+                }),
               ]);
               const fixResult = await generateWithFailover({
                 primary: activeResolved,
-                system: `${builderPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedContext}`,
-                compactSystem: `${builderPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedCompactContext}`,
+                system: `${editPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedContext}`,
+                compactSystem: `${editPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedCompactContext}`,
                 messages: [
                   ...conversationHistory,
                   {
                     role: "user",
-                    content: `The verification command \`${verifyCmd}\` failed with:\n\n${errOutput}\n\nFix ALL errors and output ONLY the corrected \`<appforge_file path="...">...</appforge_file>\` (and any \`<appforge_delete />\`) blocks.`,
+                    content: `The verification command \`${verifyCmd}\` failed with:\n\n${errOutput}\n\nFix ALL errors cleanly while preserving every working feature. Output ONLY the corrected \`<appforge_patch path="...">\` or \`<appforge_file path="...">\` (and any \`<appforge_delete />\`) blocks.`,
                   },
                 ],
                 onSwitch: (candidate) => {
@@ -978,21 +1161,28 @@ Output ONLY the remaining/updated \`<appforge_file path="...">...</appforge_file
               });
 
               const recentLogs = (await readDevLogs(sandbox)).slice(-45).join("\n");
+              const rtFocusFiles = extractMentionedFilePaths(recentLogs);
               const [updatedContext, updatedCompactContext] = await Promise.all([
-                buildWorkspaceContext(sandbox, "full"),
-                buildWorkspaceContext(sandbox, "compact"),
+                buildWorkspaceContext(sandbox, "full", {
+                  userQuery: recentLogs,
+                  focusFiles: rtFocusFiles,
+                }),
+                buildWorkspaceContext(sandbox, "compact", {
+                  userQuery: recentLogs,
+                  focusFiles: rtFocusFiles,
+                }),
               ]);
               const rtFix = await generateWithFailover({
                 primary: activeResolved,
-                system: `${builderPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedContext}`,
-                compactSystem: `${builderPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedCompactContext}`,
+                system: `${editPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedContext}`,
+                compactSystem: `${editPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedCompactContext}`,
                 messages: [
                   ...conversationHistory,
                   {
                     role: "user",
                     content: `The app compiled with TypeScript, but live smoke-testing hit a runtime error (${
                       apiFailure || `GET / returned HTTP ${httpCode}`
-                    }).\n\nRecent Next.js server logs:\n${truncate(recentLogs, 2800)}\n\nFix the root cause and output ONLY the corrected \`<appforge_file path="...">...</appforge_file>\` blocks.`,
+                    }).\n\nRecent Next.js server logs:\n${truncate(recentLogs, 2800)}\n\nFix the root cause surgically and output ONLY the corrected \`<appforge_patch>\` or \`<appforge_file>\` blocks.`,
                   },
                 ],
                 onSwitch: (candidate) => {

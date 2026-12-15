@@ -13,9 +13,9 @@ export function buildModelMessages(
   messages: SimpleChatMessage[],
   images?: string[]
 ): ModelMessage[] {
-  const sliced = messages.slice(-4).map((m) => ({
+  const sliced = messages.slice(-6).map((m) => ({
     role: m.role,
-    content: truncateText(m.content, 2500),
+    content: truncateText(m.content, 4000),
   }));
 
   if (!images || images.length === 0) {

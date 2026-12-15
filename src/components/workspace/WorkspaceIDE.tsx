@@ -133,7 +133,7 @@ export function WorkspaceIDE({
   const [questions, setQuestions] = useState<InterviewQuestion[]>([]);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [interviewDone, setInterviewDone] = useState(
-    initialMessages.length > 0 || !initialPrompt
+    initialMessages.length > 0 || Boolean(initialSnapshotKey) || !initialPrompt
   );
 
   // Live E2B Sandbox state
@@ -1393,7 +1393,9 @@ Must include:
     if (activeEl) setSelectedElement(null);
     await sendMessageToAgent(
       text,
-      activeEl ? "edit" : messages.length === 0 ? "scaffold" : "edit",
+      activeEl || messages.length > 0 || Boolean(initialSnapshotKey)
+        ? "edit"
+        : "scaffold",
       imgs
     );
   }
@@ -2018,6 +2020,26 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
                   <ImagePlus className="h-3 w-3 text-indigo-400" />
                   <span>Image</span>
                 </button>
+                {activeTab === "code" && selectedFilePath && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInput((prev) =>
+                        prev.includes(selectedFilePath)
+                          ? prev
+                          : `${prev ? `${prev} ` : ""}In ${selectedFilePath}, `
+                      );
+                      chatInputRef.current?.focus();
+                    }}
+                    className="inline-flex max-w-[150px] items-center gap-1 rounded-md border border-indigo-500/35 bg-indigo-500/10 px-2 py-1 font-mono text-[10px] text-indigo-200 transition hover:bg-indigo-500/20"
+                    title={`Reference ${selectedFilePath} directly in your edit prompt`}
+                  >
+                    <Code2 className="h-3 w-3 shrink-0" />
+                    <span className="truncate">
+                      {selectedFilePath.split("/").pop()}
+                    </span>
+                  </button>
+                )}
                 <span className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-[11px] font-medium text-slate-200">
                   <Cpu className="h-3 w-3 text-indigo-400" />
                   Auto (RouteLLM)

@@ -181,7 +181,7 @@ export function resolveModel(
       : task === "interview"
         ? ["grok-fast", "anthropic-fast", "openai-fast", "gemini-flash", "gemini-pro"]
         : task === "edit" || task === "debug"
-          ? ["anthropic-pro", "openai-pro", "grok-pro", "gemini-pro", "gemini-flash"]
+          ? ["anthropic-pro", "openai-pro", "gemini-pro", "grok-pro", "gemini-flash"]
           : [
               // scaffold: flagship high-output coding models first
               "anthropic-pro",
