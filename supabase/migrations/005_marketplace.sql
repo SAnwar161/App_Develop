@@ -75,12 +75,16 @@ create policy "Anyone can view published marketplace listings"
   using (status = 'published' or auth.uid() = seller_id);
 
 drop policy if exists "Sellers can manage own marketplace listings"
+  on public.marketplace_listings;
+create policy "Sellers can manage own marketplace listings"
   on public.marketplace_listings
   for all
   using (auth.uid() = seller_id)
   with check (auth.uid() = seller_id);
 
 drop policy if exists "Buyers and sellers can view their purchases"
+  on public.marketplace_purchases;
+create policy "Buyers and sellers can view their purchases"
   on public.marketplace_purchases
   for select
   using (auth.uid() = buyer_id or auth.uid() = seller_id);
