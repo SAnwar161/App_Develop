@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowUpRight,
@@ -13,6 +13,7 @@ import {
   Layers,
   LayoutTemplate,
   Loader2,
+  Shuffle,
   Smartphone,
   Sparkles,
   X,
@@ -22,6 +23,7 @@ import {
   getAppTypePreset,
   type AppBuildType,
 } from "@/lib/app-types";
+import { pickDynamicIdeas } from "@/lib/idea-pool";
 import { compressImageFile } from "@/lib/image-utils";
 
 const TYPE_ICONS: Record<AppBuildType, typeof Globe> = {
@@ -63,6 +65,18 @@ export function PromptLauncher({
   const setAppType = onAppTypeChange ?? setInternalAppType;
 
   const activePreset = getAppTypePreset(appType);
+  const [displayedIdeas, setDisplayedIdeas] = useState<string[]>(
+    activePreset.examples
+  );
+
+  // Rotate to 4 fresh, non-repeating ideas on every page visit and whenever build type changes
+  useEffect(() => {
+    setDisplayedIdeas(pickDynamicIdeas(appType, 4));
+  }, [appType]);
+
+  function handleShuffleIdeas() {
+    setDisplayedIdeas((prev) => pickDynamicIdeas(appType, 4, prev));
+  }
 
   async function addImageFiles(files: FileList | File[]) {
     setError(null);
@@ -332,9 +346,9 @@ export function PromptLauncher({
         <p className="mt-2 text-center text-xs text-rose-400">{error}</p>
       )}
 
-      {/* Quick Example Prompts for the Selected Build Type */}
+      {/* Dynamic Example Prompts for the Selected Build Type */}
       <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-        {activePreset.examples.map((example) => (
+        {displayedIdeas.map((example) => (
           <button
             key={example}
             type="button"
@@ -345,6 +359,15 @@ export function PromptLauncher({
             <ArrowUpRight className="h-3 w-3 shrink-0 text-slate-500" />
           </button>
         ))}
+        <button
+          type="button"
+          onClick={handleShuffleIdeas}
+          className="inline-flex items-center gap-1.5 rounded-full border border-indigo-500/35 bg-indigo-500/10 px-3 py-1.5 text-xs font-medium text-indigo-200 transition hover:border-indigo-400/60 hover:bg-indigo-500/20 hover:text-white"
+          title="Load 4 fresh app ideas"
+        >
+          <Shuffle className="h-3 w-3" />
+          New Ideas
+        </button>
       </div>
     </div>
   );
