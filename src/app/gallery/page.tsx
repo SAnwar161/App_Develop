@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { TopNav } from "@/components/TopNav";
 import { GalleryClient } from "@/components/gallery/GalleryClient";
 
@@ -7,7 +8,9 @@ export default function GalleryPage() {
   return (
     <div className="flex min-h-screen flex-col">
       <TopNav />
-      <GalleryClient />
+      <Suspense fallback={null}>
+        <GalleryClient />
+      </Suspense>
     </div>
   );
 }

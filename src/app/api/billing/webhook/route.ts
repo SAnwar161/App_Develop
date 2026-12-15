@@ -8,6 +8,7 @@ import {
   upgradeUserToPro,
   type CreditTopUpPackId,
 } from "@/lib/billing/credits";
+import { fulfillMarketplacePurchase } from "@/lib/marketplace/stripe-connect";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 
 function verifyStripeSignature(
@@ -82,7 +83,25 @@ export async function POST(request: Request) {
     const userId =
       metadata.userId || (typeof obj.client_reference_id === "string" ? obj.client_reference_id : null);
 
-    if (userId) {
+    if (metadata.kind === "marketplace_purchase") {
+      if (
+        metadata.listingId &&
+        metadata.projectId &&
+        metadata.buyerId &&
+        metadata.sellerId
+      ) {
+        await fulfillMarketplacePurchase({
+          listingId: metadata.listingId,
+          projectId: metadata.projectId,
+          buyerId: metadata.buyerId,
+          sellerId: metadata.sellerId,
+          amountCents: Number(metadata.amountCents) || 0,
+          platformFeeCents: Number(metadata.platformFeeCents) || 0,
+          sellerPayoutCents: Number(metadata.sellerPayoutCents) || 0,
+          stripeSessionId: typeof obj.id === "string" ? obj.id : null,
+        });
+      }
+    } else if (userId) {
       if (metadata.kind === "topup") {
         const packId = metadata.pack as CreditTopUpPackId | undefined;
         const packCredits =

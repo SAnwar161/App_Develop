@@ -5,13 +5,13 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   ChevronDown,
-  Compass,
   CreditCard,
   LayoutGrid,
   LogIn,
   LogOut,
   Shield,
   Sparkles,
+  Store,
   Zap,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
@@ -122,13 +122,13 @@ export function TopNav() {
           <Link
             href="/gallery"
             className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 transition sm:px-3 ${
-              pathname === "/gallery"
+              pathname === "/gallery" || pathname === "/marketplace"
                 ? "bg-surface text-white"
                 : "text-slate-300 hover:bg-surface hover:text-white"
             }`}
           >
-            <Compass className="h-4 w-4" />
-            <span className="hidden sm:inline">Gallery</span>
+            <Store className="h-4 w-4 text-emerald-400" />
+            <span className="hidden sm:inline">Marketplace</span>
           </Link>
           <Link
             href="/dashboard"

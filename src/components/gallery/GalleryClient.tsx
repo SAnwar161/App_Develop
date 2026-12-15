@@ -1,14 +1,21 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
-  Compass,
+  CheckCircle2,
+  CreditCard,
+  DollarSign,
   ExternalLink,
   GitFork,
   Loader2,
+  PackageCheck,
   Search,
+  ShoppingBag,
   Sparkles,
+  Store,
+  TrendingUp,
 } from "lucide-react";
 import {
   APP_TYPE_PRESETS,
@@ -16,6 +23,10 @@ import {
   type AppBuildType,
 } from "@/lib/app-types";
 import type { GalleryItem } from "@/app/api/gallery/route";
+import type {
+  MarketplaceListingDTO,
+  MarketplacePurchaseDTO,
+} from "@/app/api/marketplace/route";
 
 const FEATURED_SHOWCASE: GalleryItem[] = APP_TYPE_PRESETS.map((preset) => {
   const top = preset.templates[0];
@@ -31,37 +42,121 @@ const FEATURED_SHOWCASE: GalleryItem[] = APP_TYPE_PRESETS.map((preset) => {
   };
 });
 
+type MarketplaceTab = "browse" | "purchases" | "seller";
+type PriceFilter = "all" | "paid" | "free";
+
+interface SellerSummary {
+  authenticated: boolean;
+  connectAccountId: string | null;
+  connectOnboarded: boolean;
+  totalSales: number;
+  grossRevenueCents: number;
+  netEarningsCents: number;
+  myListings: MarketplaceListingDTO[];
+}
+
+function formatUsd(cents: number): string {
+  const dollars = cents / 100;
+  return Number.isInteger(dollars) ? `$${dollars}` : `$${dollars.toFixed(2)}`;
+}
+
 export function GalleryClient() {
   const router = useRouter();
-  const [communityItems, setCommunityItems] = useState<GalleryItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const searchParams = useSearchParams();
+  const initialTab = (searchParams.get("tab") as MarketplaceTab) || "browse";
+  const purchasedBanner = searchParams.get("purchased") === "1";
+  const connectBanner = searchParams.get("connect");
+
+  const [activeTab, setActiveTab] = useState<MarketplaceTab>(
+    initialTab === "purchases" || initialTab === "seller"
+      ? initialTab
+      : "browse"
+  );
+  const [priceFilter, setPriceFilter] = useState<PriceFilter>("all");
   const [selectedType, setSelectedType] = useState<AppBuildType | "all">("all");
   const [query, setQuery] = useState("");
-  const [remixingId, setRemixingId] = useState<string | null>(null);
+
+  const [marketplaceListings, setMarketplaceListings] = useState<
+    MarketplaceListingDTO[]
+  >([]);
+  const [communityItems, setCommunityItems] = useState<GalleryItem[]>([]);
+  const [purchases, setPurchases] = useState<MarketplacePurchaseDTO[]>([]);
+  const [seller, setSeller] = useState<SellerSummary | null>(null);
+  const [stripeConfigured, setStripeConfigured] = useState(false);
+  const [migrationReady, setMigrationReady] = useState(true);
+
+  const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [connectBusy, setConnectBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    fetch("/api/gallery", { cache: "no-store" })
-      .then((res) => res.json())
-      .then((data) => {
-        if (Array.isArray(data?.items)) {
-          setCommunityItems(data.items as GalleryItem[]);
-        }
-      })
-      .catch(() => {
-        // Non-fatal; featured showcase still displays
-      })
-      .finally(() => setLoading(false));
+  const loadAll = useCallback(async (syncConnect = false) => {
+    setLoading(true);
+    try {
+      const [mktRes, galRes] = await Promise.all([
+        fetch(`/api/marketplace${syncConnect ? "?syncConnect=1" : ""}`, {
+          cache: "no-store",
+        }),
+        fetch("/api/gallery", { cache: "no-store" }),
+      ]);
+
+      const mktData = await mktRes.json().catch(() => ({}));
+      const galData = await galRes.json().catch(() => ({}));
+
+      setMigrationReady(Boolean(mktData?.migrationReady));
+      setStripeConfigured(Boolean(mktData?.stripeConfigured));
+      if (Array.isArray(mktData?.listings)) {
+        setMarketplaceListings(mktData.listings as MarketplaceListingDTO[]);
+      }
+      if (Array.isArray(mktData?.purchases)) {
+        setPurchases(mktData.purchases as MarketplacePurchaseDTO[]);
+      }
+      setSeller((mktData?.seller as SellerSummary | null) ?? null);
+
+      if (Array.isArray(galData?.items)) {
+        setCommunityItems(galData.items as GalleryItem[]);
+      }
+    } catch {
+      // Non-fatal; featured items still render
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  const allItems = useMemo(
-    () => [...communityItems, ...FEATURED_SHOWCASE],
-    [communityItems]
+  useEffect(() => {
+    void loadAll(connectBanner === "done");
+  }, [connectBanner, loadAll]);
+
+  // Deduplicate community gallery items that already have a rich Marketplace listing
+  const listedProjectIds = useMemo(
+    () => new Set(marketplaceListings.map((l) => l.projectId)),
+    [marketplaceListings]
   );
 
-  const filtered = useMemo(() => {
+  const filteredListings = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return allItems.filter((item) => {
+    return marketplaceListings.filter((l) => {
+      if (selectedType !== "all" && l.appType !== selectedType) return false;
+      if (priceFilter === "paid" && l.priceCents <= 0) return false;
+      if (priceFilter === "free" && l.priceCents > 0) return false;
+      if (!q) return true;
+      return (
+        l.title.toLowerCase().includes(q) ||
+        l.tagline.toLowerCase().includes(q) ||
+        l.description.toLowerCase().includes(q) ||
+        l.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    });
+  }, [marketplaceListings, priceFilter, query, selectedType]);
+
+  const filteredFreeGallery = useMemo(() => {
+    if (priceFilter === "paid") return [];
+    const q = query.trim().toLowerCase();
+    const combined = [
+      ...communityItems.filter((c) => !listedProjectIds.has(c.id)),
+      ...FEATURED_SHOWCASE,
+    ];
+    return combined.filter((item) => {
       if (selectedType !== "all" && item.appType !== selectedType) return false;
       if (!q) return true;
       return (
@@ -69,11 +164,56 @@ export function GalleryClient() {
         item.prompt.toLowerCase().includes(q)
       );
     });
-  }, [allItems, query, selectedType]);
+  }, [communityItems, listedProjectIds, priceFilter, query, selectedType]);
+
+  async function handleBuyOrOpenListing(listing: MarketplaceListingDTO) {
+    if (busyId) return;
+    if (listing.isOwnedByViewer) {
+      router.push(`/project/${encodeURIComponent(listing.projectId)}`);
+      return;
+    }
+    if (listing.purchasedClonedProjectId) {
+      router.push(
+        `/project/${encodeURIComponent(listing.purchasedClonedProjectId)}`
+      );
+      return;
+    }
+
+    setBusyId(listing.id);
+    setError(null);
+    try {
+      const res = await fetch("/api/marketplace/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ listingId: listing.id }),
+      });
+      const data = await res.json();
+      if (res.status === 401) {
+        router.push("/login?next=/gallery");
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(data.error || "Unable to start Marketplace checkout.");
+      }
+
+      if (data.url) {
+        window.location.href = data.url;
+        return;
+      }
+      if (data.clonedProjectId) {
+        router.push(`/project/${encodeURIComponent(data.clonedProjectId)}`);
+        return;
+      }
+      throw new Error("Unexpected response from Marketplace checkout.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Checkout failed.");
+      setBusyId(null);
+    }
+  }
 
   async function handleRemix(item: GalleryItem) {
-    if (remixingId) return;
-    setRemixingId(item.id);
+    if (busyId) return;
+    setBusyId(item.id);
     setError(null);
     try {
       const res = await fetch("/api/gallery", {
@@ -113,67 +253,188 @@ export function GalleryClient() {
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Remix failed.");
-      setRemixingId(null);
+      setBusyId(null);
+    }
+  }
+
+  async function handleReclonePurchase(purchaseId: string) {
+    if (busyId) return;
+    setBusyId(purchaseId);
+    setError(null);
+    try {
+      const res = await fetch(
+        `/api/marketplace/purchases/${encodeURIComponent(purchaseId)}/clone`,
+        { method: "POST" }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.clonedProjectId) {
+        throw new Error(data.error || "Could not clone purchased app.");
+      }
+      router.push(`/project/${encodeURIComponent(data.clonedProjectId)}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Clone failed.");
+      setBusyId(null);
+    }
+  }
+
+  async function handleConnectPayouts() {
+    if (connectBusy) return;
+    setConnectBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/marketplace/connect", { method: "POST" });
+      const data = await res.json();
+      if (res.status === 401) {
+        router.push("/login?next=/gallery?tab=seller");
+        return;
+      }
+      if (!res.ok || !data.url) {
+        throw new Error(
+          data.error || "Could not open Stripe Connect onboarding."
+        );
+      }
+      window.location.href = data.url;
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Stripe Connect request failed."
+      );
+      setConnectBusy(false);
     }
   }
 
   return (
     <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-10 sm:px-6">
+      {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <div className="mb-1.5 inline-flex items-center gap-1.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-0.5 text-xs font-medium text-indigo-300">
-            <Compass className="h-3.5 w-3.5" />
-            Community Showcase &amp; 1-Click Remix
+          <div className="mb-1.5 inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-emerald-300">
+            <Store className="h-3.5 w-3.5" />
+            AppForge Marketplace • Buy, Sell &amp; 1-Click Remix
           </div>
-          <h1 className="text-2xl font-bold text-white">App Gallery</h1>
+          <h1 className="text-2xl font-bold text-white">App Marketplace</h1>
           <p className="mt-1 text-xs text-slate-400">
-            Explore public apps built with AppForge Studio and remix any
-            blueprint into your own live E2B sandbox in 1 click. Publish your
-            own apps from{" "}
-            <span className="text-slate-200">Projects → Share</span>.
+            Test live previews before buying. Purchase full-stack apps with
+            instant workspace cloning &amp; source download — or list your own
+            apps from{" "}
+            <Link href="/dashboard" className="text-indigo-300 hover:underline">
+              Projects → Sell
+            </Link>{" "}
+            and earn 85%.
           </p>
         </div>
 
-        <div className="relative w-full sm:w-64">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search apps or prompts..."
-            className="w-full rounded-xl border border-border bg-panel py-2 pl-8 pr-3 text-xs text-white placeholder-slate-500 focus:border-accent focus:outline-none"
-          />
-        </div>
+        {activeTab === "browse" && (
+          <div className="relative w-full sm:w-64">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search apps, tags, or prompts..."
+              className="w-full rounded-xl border border-border bg-panel py-2 pl-8 pr-3 text-xs text-white placeholder-slate-500 focus:border-accent focus:outline-none"
+            />
+          </div>
+        )}
       </div>
 
-      {/* Category Pills */}
-      <div className="mt-6 flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={() => setSelectedType("all")}
-          className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
-            selectedType === "all"
-              ? "border-indigo-500 bg-accent-soft text-indigo-200"
-              : "border-border bg-panel text-slate-400 hover:text-white"
-          }`}
-        >
-          All ({allItems.length})
-        </button>
-        {APP_TYPE_PRESETS.map((preset) => (
+      {/* Top Marketplace Tabs */}
+      <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+        <div className="flex items-center gap-1.5">
           <button
-            key={preset.id}
             type="button"
-            onClick={() => setSelectedType(preset.id)}
-            className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
-              selectedType === preset.id
-                ? "border-indigo-500 bg-accent-soft text-indigo-200"
-                : "border-border bg-panel text-slate-400 hover:text-white"
+            onClick={() => setActiveTab("browse")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              activeTab === "browse"
+                ? "bg-surface text-white"
+                : "text-slate-400 hover:bg-panel hover:text-white"
             }`}
           >
-            {preset.label}
+            <Store className="h-3.5 w-3.5 text-emerald-400" />
+            Browse Apps
           </button>
-        ))}
+          <button
+            type="button"
+            onClick={() => setActiveTab("purchases")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              activeTab === "purchases"
+                ? "bg-surface text-white"
+                : "text-slate-400 hover:bg-panel hover:text-white"
+            }`}
+          >
+            <ShoppingBag className="h-3.5 w-3.5 text-indigo-400" />
+            My Purchases
+            {purchases.length > 0 && (
+              <span className="rounded-full bg-indigo-500/25 px-1.5 py-0.5 text-[10px] text-indigo-200">
+                {purchases.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("seller")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              activeTab === "seller"
+                ? "bg-surface text-white"
+                : "text-slate-400 hover:bg-panel hover:text-white"
+            }`}
+          >
+            <TrendingUp className="h-3.5 w-3.5 text-amber-400" />
+            Seller Hub
+            {seller && seller.myListings.length > 0 && (
+              <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                {seller.myListings.length}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {activeTab === "browse" && (
+          <div className="flex items-center gap-1 rounded-lg border border-border bg-panel p-0.5 text-[11px]">
+            {(
+              [
+                { id: "all", label: "All" },
+                { id: "paid", label: "Paid Apps" },
+                { id: "free", label: "Free Remix" },
+              ] as const
+            ).map((pf) => (
+              <button
+                key={pf.id}
+                type="button"
+                onClick={() => setPriceFilter(pf.id)}
+                className={`rounded-md px-2.5 py-1 font-medium transition ${
+                  priceFilter === pf.id
+                    ? "bg-accent text-white"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                {pf.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
+
+      {/* Banners */}
+      {purchasedBanner && (
+        <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-200">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+          <span>
+            Purchase complete! Your cloned full-stack app is ready in{" "}
+            <strong>My Purchases</strong> below (refresh in a few seconds if the
+            Stripe webhook is still finishing).
+          </span>
+        </div>
+      )}
+
+      {connectBanner === "done" && (
+        <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-200">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+          <span>
+            Stripe Connect payout status synced! You&apos;re ready to receive
+            85% direct payouts on every sale.
+          </span>
+        </div>
+      )}
 
       {error && (
         <div className="mt-4 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-200">
@@ -181,93 +442,501 @@ export function GalleryClient() {
         </div>
       )}
 
-      {loading ? (
-        <div className="mt-10 flex items-center justify-center py-16 text-xs text-slate-400">
-          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-          Loading gallery...
-        </div>
-      ) : filtered.length === 0 ? (
-        <div className="mt-10 rounded-2xl border border-dashed border-border bg-panel/50 p-12 text-center text-xs text-slate-400">
-          No apps matched your filter. Try clearing the search box.
-        </div>
-      ) : (
-        <div className="mt-7 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {filtered.map((item) => {
-            const preset = getAppTypePreset(item.appType);
-            const busy = remixingId === item.id;
-            return (
-              <div
-                key={item.id}
-                className="flex flex-col justify-between rounded-2xl border border-border bg-panel p-5 transition hover:border-indigo-500/50"
+      {/* TAB 1: BROWSE MARKETPLACE */}
+      {activeTab === "browse" && (
+        <>
+          <div className="mt-5 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedType("all")}
+              className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+                selectedType === "all"
+                  ? "border-indigo-500 bg-accent-soft text-indigo-200"
+                  : "border-border bg-panel text-slate-400 hover:text-white"
+              }`}
+            >
+              All Categories
+            </button>
+            {APP_TYPE_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => setSelectedType(preset.id)}
+                className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+                  selectedType === preset.id
+                    ? "border-indigo-500 bg-accent-soft text-indigo-200"
+                    : "border-border bg-panel text-slate-400 hover:text-white"
+                }`}
               >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="rounded-full border border-indigo-500/30 bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-indigo-200">
-                      {preset.label}
-                    </span>
-                    <span
-                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                        item.source === "community"
-                          ? "bg-emerald-500/15 text-emerald-300"
-                          : "bg-slate-700/60 text-slate-300"
-                      }`}
-                    >
-                      {item.source === "community" ? (
-                        <>Community</>
-                      ) : (
-                        <>
-                          <Sparkles className="h-2.5 w-2.5" />
-                          Featured
-                        </>
+                {preset.label}
+              </button>
+            ))}
+          </div>
+
+          {loading ? (
+            <div className="mt-10 flex items-center justify-center py-16 text-xs text-slate-400">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              Loading marketplace...
+            </div>
+          ) : filteredListings.length === 0 &&
+            filteredFreeGallery.length === 0 ? (
+            <div className="mt-10 rounded-2xl border border-dashed border-border bg-panel/50 p-12 text-center text-xs text-slate-400">
+              {priceFilter === "paid"
+                ? "No paid creator apps listed yet — be the first! Open Projects → Sell to list your app and earn 85%."
+                : "No apps matched your filter. Try clearing the search box."}
+            </div>
+          ) : (
+            <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {/* Creator Marketplace Listings (Paid & Free) */}
+              {filteredListings.map((listing) => {
+                const preset = getAppTypePreset(listing.appType);
+                const isPaid = listing.priceCents > 0;
+                const busy = busyId === listing.id;
+                const alreadyPurchased = Boolean(
+                  listing.purchasedClonedProjectId
+                );
+
+                return (
+                  <div
+                    key={listing.id}
+                    className={`flex flex-col justify-between rounded-2xl border bg-panel p-5 transition ${
+                      isPaid
+                        ? "border-emerald-500/35 hover:border-emerald-400/70"
+                        : "border-border hover:border-indigo-500/50"
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="rounded-full border border-indigo-500/30 bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-indigo-200">
+                          {preset.label}
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                            isPaid
+                              ? "bg-emerald-500/20 text-emerald-300"
+                              : "bg-sky-500/15 text-sky-300"
+                          }`}
+                        >
+                          {isPaid
+                            ? `${formatUsd(listing.priceCents)} One-Time`
+                            : "Free Clone"}
+                        </span>
+                      </div>
+
+                      <h2 className="mt-3 text-sm font-semibold text-white">
+                        {listing.title}
+                      </h2>
+                      <p className="mt-0.5 text-[11px] text-slate-500">
+                        by @{listing.sellerHandle}
+                        {listing.salesCount > 0 &&
+                          ` · ${listing.salesCount} sold`}
+                      </p>
+                      <p className="mt-2 line-clamp-3 text-xs leading-relaxed text-slate-400">
+                        {listing.tagline || listing.description}
+                      </p>
+
+                      {listing.tags.length > 0 && (
+                        <div className="mt-3 flex flex-wrap gap-1">
+                          {listing.tags.slice(0, 4).map((tag) => (
+                            <span
+                              key={tag}
+                              className="rounded-md bg-surface px-1.5 py-0.5 text-[10px] text-slate-400"
+                            >
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
                       )}
-                    </span>
+                    </div>
+
+                    <div className="mt-5 flex items-center justify-between gap-2 border-t border-border/70 pt-3">
+                      <div className="text-[11px] text-slate-500">
+                        {listing.previewUrl ? (
+                          <a
+                            href={listing.previewUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 font-medium text-emerald-400 hover:text-emerald-300"
+                          >
+                            Try Live Demo
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        ) : (
+                          <span>Snapshot ready</span>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={busyId !== null}
+                        onClick={() => void handleBuyOrOpenListing(listing)}
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition disabled:opacity-50 ${
+                          listing.isOwnedByViewer || alreadyPurchased
+                            ? "bg-indigo-600 hover:bg-indigo-500"
+                            : isPaid
+                            ? "bg-emerald-600 hover:bg-emerald-500"
+                            : "bg-accent hover:bg-indigo-500"
+                        }`}
+                      >
+                        {busy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : listing.isOwnedByViewer ? (
+                          <Store className="h-3.5 w-3.5" />
+                        ) : alreadyPurchased ? (
+                          <PackageCheck className="h-3.5 w-3.5" />
+                        ) : isPaid ? (
+                          <DollarSign className="h-3.5 w-3.5" />
+                        ) : (
+                          <GitFork className="h-3.5 w-3.5" />
+                        )}
+                        {busy
+                          ? "Loading..."
+                          : listing.isOwnedByViewer
+                          ? "Manage App"
+                          : alreadyPurchased
+                          ? "Open My Copy"
+                          : isPaid
+                          ? `Buy ${formatUsd(listing.priceCents)}`
+                          : "Clone Free"}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {/* Free Community Gallery & Featured Blueprints */}
+              {filteredFreeGallery.map((item) => {
+                const preset = getAppTypePreset(item.appType);
+                const busy = busyId === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    className="flex flex-col justify-between rounded-2xl border border-border bg-panel p-5 transition hover:border-indigo-500/50"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="rounded-full border border-indigo-500/30 bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-indigo-200">
+                          {preset.label}
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                            item.source === "community"
+                              ? "bg-sky-500/15 text-sky-300"
+                              : "bg-slate-700/60 text-slate-300"
+                          }`}
+                        >
+                          {item.source === "community" ? (
+                            <>Free Community</>
+                          ) : (
+                            <>
+                              <Sparkles className="h-2.5 w-2.5" />
+                              Free Blueprint
+                            </>
+                          )}
+                        </span>
+                      </div>
+
+                      <h2 className="mt-3 text-sm font-semibold text-white">
+                        {item.name}
+                      </h2>
+                      <p className="mt-1.5 line-clamp-3 text-xs leading-relaxed text-slate-400">
+                        {item.prompt}
+                      </p>
+                    </div>
+
+                    <div className="mt-5 flex items-center justify-between gap-2 border-t border-border/70 pt-3">
+                      <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                        {item.deployUrl ? (
+                          <a
+                            href={item.deployUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300"
+                          >
+                            Live Demo
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        ) : (
+                          <span>Ready to build</span>
+                        )}
+                        {item.remixCount > 0 && (
+                          <span>· {item.remixCount} remixes</span>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={busyId !== null}
+                        onClick={() => void handleRemix(item)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-50"
+                      >
+                        {busy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <GitFork className="h-3.5 w-3.5" />
+                        )}
+                        {busy ? "Remixing..." : "Remix Free"}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* TAB 2: MY PURCHASES */}
+      {activeTab === "purchases" && (
+        <div className="mt-6">
+          {!seller?.authenticated ? (
+            <div className="rounded-2xl border border-dashed border-border bg-panel/60 p-10 text-center">
+              <ShoppingBag className="mx-auto h-8 w-8 text-slate-500" />
+              <h2 className="mt-3 text-sm font-semibold text-white">
+                Sign in to view your purchased apps
+              </h2>
+              <p className="mt-1 text-xs text-slate-400">
+                Every app you purchase includes instant studio cloning and full
+                code customization.
+              </p>
+              <Link
+                href="/login?next=/gallery?tab=purchases"
+                className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-white hover:bg-accent-hover"
+              >
+                Sign in
+              </Link>
+            </div>
+          ) : purchases.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-border bg-panel/60 p-10 text-center">
+              <ShoppingBag className="mx-auto h-8 w-8 text-slate-500" />
+              <h2 className="mt-3 text-sm font-semibold text-white">
+                No purchased apps yet
+              </h2>
+              <p className="mt-1 text-xs text-slate-400">
+                Browse the Marketplace to test live demos and buy ready-to-launch
+                full-stack apps.
+              </p>
+              <button
+                type="button"
+                onClick={() => setActiveTab("browse")}
+                className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-white hover:bg-accent-hover"
+              >
+                Browse Marketplace
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {purchases.map((p) => (
+                <div
+                  key={p.id}
+                  className="flex flex-col justify-between rounded-2xl border border-emerald-500/30 bg-panel p-5"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                        Purchased • {formatUsd(p.amountCents)}
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        {new Date(p.createdAt).toLocaleDateString()}
+                      </span>
+                    </div>
+                    <h3 className="mt-3 text-sm font-semibold text-white">
+                      {p.title}
+                    </h3>
+                    {p.tagline && (
+                      <p className="mt-1 line-clamp-2 text-xs text-slate-400">
+                        {p.tagline}
+                      </p>
+                    )}
                   </div>
 
-                  <h2 className="mt-3 text-sm font-semibold text-white">
-                    {item.name}
-                  </h2>
-                  <p className="mt-1.5 line-clamp-3 text-xs leading-relaxed text-slate-400">
-                    {item.prompt}
+                  <div className="mt-5 flex items-center justify-between gap-2 border-t border-border/70 pt-3">
+                    {p.clonedProjectId ? (
+                      <Link
+                        href={`/project/${encodeURIComponent(p.clonedProjectId)}`}
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover"
+                      >
+                        Open in Studio →
+                      </Link>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busyId !== null}
+                        onClick={() => void handleReclonePurchase(p.id)}
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
+                      >
+                        {busyId === p.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <GitFork className="h-3.5 w-3.5" />
+                        )}
+                        Clone into Studio
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: SELLER HUB */}
+      {activeTab === "seller" && (
+        <div className="mt-6 space-y-6">
+          {!migrationReady && (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-200">
+              Run <code>supabase/migrations/005_marketplace.sql</code> in
+              Supabase SQL Editor to activate Seller Hub &amp; Marketplace
+              payouts.
+            </div>
+          )}
+
+          {!seller?.authenticated ? (
+            <div className="rounded-2xl border border-dashed border-border bg-panel/60 p-10 text-center">
+              <Store className="mx-auto h-8 w-8 text-emerald-400" />
+              <h2 className="mt-3 text-sm font-semibold text-white">
+                Become an AppForge Creator — Earn 85% Per Sale
+              </h2>
+              <p className="mx-auto mt-1 max-w-md text-xs text-slate-400">
+                Sign in to connect Stripe payouts, publish your apps for a
+                one-time purchase price, and earn passive income whenever
+                founders clone your work.
+              </p>
+              <Link
+                href="/login?next=/gallery?tab=seller"
+                className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
+              >
+                Sign in to Start Selling
+              </Link>
+            </div>
+          ) : (
+            <>
+              {/* Stripe Connect Payout Setup Banner */}
+              <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-5">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <CreditCard className="h-4 w-4 text-emerald-400" />
+                    <h2 className="text-sm font-semibold text-white">
+                      Stripe Connect Express Payouts
+                    </h2>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        seller.connectOnboarded
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : "bg-amber-500/20 text-amber-200"
+                      }`}
+                    >
+                      {seller.connectOnboarded
+                        ? "Payouts Active (85% Split)"
+                        : "Setup Required for Bank Payouts"}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-400">
+                    {seller.connectOnboarded
+                      ? "Your Stripe Express account is connected. 85% of every Marketplace sale is automatically routed to your bank account."
+                      : "Connect your bank account via Stripe Express (takes ~2 minutes) to receive automatic 85% payouts on every sale."}
                   </p>
                 </div>
 
-                <div className="mt-5 flex items-center justify-between gap-2 border-t border-border/70 pt-3">
-                  <div className="flex items-center gap-2 text-[11px] text-slate-500">
-                    {item.deployUrl ? (
-                      <a
-                        href={item.deployUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300"
-                      >
-                        Live Demo
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    ) : (
-                      <span>Ready to build</span>
-                    )}
-                    {item.remixCount > 0 && (
-                      <span>· {item.remixCount} remixes</span>
-                    )}
-                  </div>
+                <button
+                  type="button"
+                  disabled={connectBusy || !stripeConfigured}
+                  onClick={() => void handleConnectPayouts()}
+                  className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
+                >
+                  {connectBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  )}
+                  {seller.connectOnboarded
+                    ? "Open Stripe Payout Dashboard"
+                    : "Connect Stripe Payouts"}
+                </button>
+              </div>
 
-                  <button
-                    type="button"
-                    disabled={remixingId !== null}
-                    onClick={() => void handleRemix(item)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-50"
-                  >
-                    {busy ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <GitFork className="h-3.5 w-3.5" />
-                    )}
-                    Remix
-                  </button>
+              {/* Creator Earnings KPIs */}
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div className="rounded-2xl border border-border bg-panel p-5">
+                  <p className="text-xs text-slate-400">Net Creator Earnings (85%)</p>
+                  <p className="mt-1 text-2xl font-bold text-emerald-300">
+                    {formatUsd(seller.netEarningsCents)}
+                  </p>
+                </div>
+                <div className="rounded-2xl border border-border bg-panel p-5">
+                  <p className="text-xs text-slate-400">Total Completed Sales</p>
+                  <p className="mt-1 text-2xl font-bold text-white">
+                    {seller.totalSales}
+                  </p>
+                </div>
+                <div className="rounded-2xl border border-border bg-panel p-5">
+                  <p className="text-xs text-slate-400">Active Marketplace Listings</p>
+                  <p className="mt-1 text-2xl font-bold text-indigo-300">
+                    {seller.myListings.filter((l) => l.status === "published").length}
+                  </p>
                 </div>
               </div>
-            );
-          })}
+
+              {/* My Listings Table */}
+              <div className="rounded-2xl border border-border bg-panel p-5">
+                <div className="mb-4 flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-white">
+                    Your Marketplace Listings
+                  </h3>
+                  <Link
+                    href="/dashboard"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover"
+                  >
+                    + List an App from Projects
+                  </Link>
+                </div>
+
+                {seller.myListings.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    You haven&apos;t listed any apps yet. Go to{" "}
+                    <Link
+                      href="/dashboard"
+                      className="text-indigo-300 hover:underline"
+                    >
+                      Projects
+                    </Link>{" "}
+                    and click <strong>Sell</strong> on any built app to publish
+                    it here.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {seller.myListings.map((l) => (
+                      <div
+                        key={l.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface/60 px-4 py-3 text-xs"
+                      >
+                        <div>
+                          <span className="font-semibold text-white">
+                            {l.title}
+                          </span>
+                          <span className="ml-2 rounded-full bg-panel px-2 py-0.5 text-[10px] text-slate-300">
+                            {l.priceCents > 0
+                              ? formatUsd(l.priceCents)
+                              : "Free"}
+                          </span>
+                          <span className="ml-2 text-[11px] text-slate-500">
+                            {l.salesCount} sold · {l.status}
+                          </span>
+                        </div>
+                        <Link
+                          href={`/project/${encodeURIComponent(l.projectId)}`}
+                          className="text-indigo-300 hover:text-indigo-200"
+                        >
+                          Open Studio →
+                        </Link>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
         </div>
       )}
     </main>
