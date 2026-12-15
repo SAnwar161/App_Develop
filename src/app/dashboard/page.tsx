@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { TopNav } from "@/components/TopNav";
+import { ImportLocalAppButton } from "@/components/dashboard/ImportLocalAppButton";
 import { ProjectCard } from "@/components/dashboard/ProjectCard";
 import { getAdminAccess } from "@/lib/admin/auth";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
@@ -111,6 +112,8 @@ export default async function DashboardPage() {
               <Coins className="h-4 w-4 text-amber-400" />
               <span>{creditBalance.toLocaleString()} credits</span>
             </Link>
+
+            {isAdmin && <ImportLocalAppButton />}
 
             <Link
               href="/"

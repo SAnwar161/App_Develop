@@ -22,6 +22,7 @@ import {
   getAppTypePreset,
   type AppBuildType,
 } from "@/lib/app-types";
+import { ImportLocalAppButton } from "@/components/dashboard/ImportLocalAppButton";
 import type { GalleryItem } from "@/app/api/gallery/route";
 import type {
   MarketplaceListingDTO,
@@ -901,16 +902,23 @@ export function GalleryClient() {
 
               {/* My Listings Table */}
               <div className="rounded-2xl border border-border bg-panel p-5">
-                <div className="mb-4 flex items-center justify-between gap-2">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-semibold text-white">
                     Your Marketplace Listings
                   </h3>
-                  <Link
-                    href="/dashboard"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover"
-                  >
-                    + List an App from Projects
-                  </Link>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ImportLocalAppButton
+                      label="Import from Computer"
+                      defaultPublishToMarketplace
+                      onImported={() => void loadAll(false)}
+                    />
+                    <Link
+                      href="/dashboard"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-xs font-semibold text-white hover:bg-accent-hover"
+                    >
+                      + List Existing Project
+                    </Link>
+                  </div>
                 </div>
 
                 {seller.myListings.length === 0 ? (

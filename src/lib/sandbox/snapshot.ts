@@ -78,12 +78,28 @@ export async function restoreProjectSnapshot(
   const arrayBuffer = await data.arrayBuffer();
   await sandbox.files.write(SNAPSHOT_TMP_ARCHIVE, arrayBuffer);
 
-  // Extract snapshot over /home/user/app, then sync Prisma client & DB
-  const extract = await safeRunCommand(
-    sandbox,
-    `tar -xzf ${SNAPSHOT_TMP_ARCHIVE} -C ${APP_DIR} && rm -f ${SNAPSHOT_TMP_ARCHIVE} && cd ${APP_DIR} && npx prisma generate && npx prisma db push`,
-    { cwd: "/home/user", timeoutMs: 90_000 }
-  );
+  // Extract snapshot over /home/user/app, install any missing packages from package.json,
+  // and sync Prisma client & SQLite DB if prisma/schema.prisma exists.
+  const restoreCmd = `
+tar -xzf ${SNAPSHOT_TMP_ARCHIVE} -C ${APP_DIR} && rm -f ${SNAPSHOT_TMP_ARCHIVE} && cd ${APP_DIR}
+if [ -f package.json ]; then
+  node -e '
+    const fs = require("fs");
+    const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+    const deps = Object.keys({ ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) });
+    const missing = deps.filter((d) => !fs.existsSync("node_modules/" + d));
+    if (missing.length > 0) process.exit(42);
+  ' || npm install --no-audit --no-fund
+fi
+if [ -f prisma/schema.prisma ]; then
+  npx prisma generate && npx prisma db push --accept-data-loss
+fi
+`.trim();
+
+  const extract = await safeRunCommand(sandbox, restoreCmd, {
+    cwd: "/home/user",
+    timeoutMs: 150_000,
+  });
 
   if (extract.exitCode !== 0) {
     console.error("Snapshot restore failed:", extract.stderr || extract.stdout);
