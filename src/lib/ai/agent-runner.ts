@@ -1,4 +1,4 @@
-import { generateText, stepCountIs } from "ai";
+import { generateText, stepCountIs, type ModelMessage } from "ai";
 import type { Sandbox } from "e2b";
 import {
   createSandboxAgentTools,
@@ -9,7 +9,11 @@ import {
   type SimpleChatMessage,
 } from "@/lib/ai/failover";
 import { extractErrorMessage } from "@/lib/ai/file-parser";
-import { getFallbackModels, type ResolvedModel } from "@/lib/ai/models";
+import {
+  getFallbackModels,
+  type ResolvedModel,
+  type RoutingTier,
+} from "@/lib/ai/models";
 import { extractTokenUsage } from "@/lib/billing/credits";
 import { SANDBOX_TIMEOUT_MS } from "@/lib/sandbox/e2b";
 import type { AgentToolStep } from "@/lib/types";
@@ -17,6 +21,7 @@ import type { AgentToolStep } from "@/lib/types";
 export interface ToolCallingAgentParams {
   sandbox: Sandbox;
   primary: ResolvedModel;
+  tier?: RoutingTier;
   system: string;
   messages: SimpleChatMessage[];
   images?: string[];
@@ -33,6 +38,7 @@ export interface ToolCallingAgentResult {
   resolved: ResolvedModel;
   inputTokens: number;
   outputTokens: number;
+  cachedInputTokens: number;
   toolCallsCount: number;
   mutationsCount: number;
   lastTscPassed: boolean;
@@ -43,8 +49,8 @@ export interface ToolCallingAgentResult {
 
 /**
  * Runs a true multi-step native tool-calling coding agent loop (list_files, grep_search,
- * read_file, patch_file, write_file, delete_file, run_command) with cross-provider failover
- * and safe fallback signaling when no provider supports reliable tool execution.
+ * read_file, patch_file, write_file, delete_file, run_command) with tier-aware failover,
+ * Anthropic ephemeral prompt caching across steps, and safe fallback signaling.
  */
 export async function runToolCallingAgent(
   params: ToolCallingAgentParams
@@ -52,6 +58,7 @@ export async function runToolCallingAgent(
   const {
     sandbox,
     primary,
+    tier,
     system,
     messages,
     images,
@@ -63,7 +70,7 @@ export async function runToolCallingAgent(
   } = params;
 
   const hasImages = Boolean(images && images.length > 0);
-  const rawCandidates = [primary, ...getFallbackModels(primary)];
+  const rawCandidates = [primary, ...getFallbackModels(primary, { tier })];
   const isVisionProvider = (p: ResolvedModel["provider"]) =>
     p === "anthropic" || p === "openai" || p === "gemini";
 
@@ -77,6 +84,7 @@ export async function runToolCallingAgent(
 
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
+  let totalCachedInputTokens = 0;
   let lastError = "Native tool-calling agent did not complete.";
   let lastResolved: ResolvedModel = primary;
 
@@ -105,6 +113,30 @@ export async function runToolCallingAgent(
         isVisionProvider(candidate.provider) ? images : undefined
       );
 
+      // Enable Anthropic ephemeral prompt caching across multi-step tool turns (90% off cached reads!)
+      const useAnthropicCaching = candidate.provider === "anthropic";
+      const finalMessages: ModelMessage[] = useAnthropicCaching
+        ? [
+            {
+              role: "system",
+              content: system,
+              providerOptions: {
+                anthropic: { cacheControl: { type: "ephemeral" } },
+              },
+            },
+            ...modelMessages.map((msg, idx) =>
+              idx === modelMessages.length - 1
+                ? {
+                    ...msg,
+                    providerOptions: {
+                      anthropic: { cacheControl: { type: "ephemeral" } },
+                    },
+                  }
+                : msg
+            ),
+          ]
+        : modelMessages;
+
       const isGemini3 =
         candidate.provider === "gemini" &&
         /^gemini-3/i.test(candidate.modelId);
@@ -118,8 +150,8 @@ export async function runToolCallingAgent(
 
       const res = await generateText({
         model: candidate.model,
-        system,
-        messages: modelMessages,
+        system: useAnthropicCaching ? undefined : system,
+        messages: finalMessages,
         tools,
         stopWhen: stepCountIs(maxSteps),
         maxOutputTokens,
@@ -151,6 +183,7 @@ export async function runToolCallingAgent(
       });
       totalInputTokens += usage.inputTokens;
       totalOutputTokens += usage.outputTokens;
+      totalCachedInputTokens += usage.cachedInputTokens;
 
       const finalText = res.text?.trim() || "";
 
@@ -168,6 +201,7 @@ export async function runToolCallingAgent(
         resolved: candidate,
         inputTokens: totalInputTokens,
         outputTokens: totalOutputTokens,
+        cachedInputTokens: totalCachedInputTokens,
         toolCallsCount: toolState.toolCallsCount,
         mutationsCount: toolState.mutationsCount,
         lastTscPassed: toolState.lastTscPassed,
@@ -196,6 +230,7 @@ export async function runToolCallingAgent(
           resolved: candidate,
           inputTokens: totalInputTokens,
           outputTokens: totalOutputTokens,
+          cachedInputTokens: totalCachedInputTokens,
           toolCallsCount: toolState.toolCallsCount,
           mutationsCount: toolState.mutationsCount,
           lastTscPassed: false,
@@ -211,6 +246,7 @@ export async function runToolCallingAgent(
     lastResolved,
     totalInputTokens,
     totalOutputTokens,
+    totalCachedInputTokens,
     toolState,
     lastError
   );
@@ -220,6 +256,7 @@ function buildFailedResult(
   resolved: ResolvedModel,
   inputTokens: number,
   outputTokens: number,
+  cachedInputTokens: number,
   state: SandboxAgentToolsState,
   fallbackReason: string
 ): ToolCallingAgentResult {
@@ -229,6 +266,7 @@ function buildFailedResult(
     resolved,
     inputTokens,
     outputTokens,
+    cachedInputTokens,
     toolCallsCount: state.toolCallsCount,
     mutationsCount: state.mutationsCount,
     lastTscPassed: state.lastTscPassed,

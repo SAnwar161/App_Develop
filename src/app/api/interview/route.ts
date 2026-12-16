@@ -110,7 +110,9 @@ export async function POST(request: Request) {
 
     const { prompt, modelChoice, appType } = parsed.data;
     const preset = getAppTypePreset(appType);
-    const resolved = resolveModel(modelChoice as ModelChoice, "interview");
+    const resolved = resolveModel(modelChoice as ModelChoice, "interview", {
+      tier: "free",
+    });
 
     if (!resolved) {
       const fallback = buildFallbackQuestions(prompt);
@@ -169,6 +171,7 @@ export async function POST(request: Request) {
           model: resolved.modelId,
           inputTokens: usage.inputTokens,
           outputTokens: usage.outputTokens,
+          cachedInputTokens: usage.cachedInputTokens,
         });
         creditsUsed = deducted.creditsUsed;
         remainingCredits = deducted.remainingBalance;

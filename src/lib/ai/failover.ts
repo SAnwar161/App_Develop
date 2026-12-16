@@ -1,6 +1,10 @@
 import { generateText, type ModelMessage } from "ai";
 import { extractErrorMessage } from "@/lib/ai/file-parser";
-import { getFallbackModels, type ResolvedModel } from "@/lib/ai/models";
+import {
+  getFallbackModels,
+  type ResolvedModel,
+  type RoutingTier,
+} from "@/lib/ai/models";
 import { truncateText } from "@/lib/ai/workspace-context";
 import { extractTokenUsage } from "@/lib/billing/credits";
 
@@ -47,6 +51,7 @@ export function buildModelMessages(
 
 export async function generateWithFailover(params: {
   primary: ResolvedModel;
+  tier?: RoutingTier;
   system: string;
   compactSystem?: string;
   messages: SimpleChatMessage[];
@@ -59,9 +64,13 @@ export async function generateWithFailover(params: {
   resolved: ResolvedModel;
   inputTokens: number;
   outputTokens: number;
+  cachedInputTokens: number;
 }> {
   const hasImages = Boolean(params.images && params.images.length > 0);
-  const rawCandidates = [params.primary, ...getFallbackModels(params.primary)];
+  const rawCandidates = [
+    params.primary,
+    ...getFallbackModels(params.primary, { tier: params.tier }),
+  ];
   const isVisionProvider = (p: ResolvedModel["provider"]) =>
     p === "anthropic" || p === "openai" || p === "gemini";
 
@@ -103,14 +112,29 @@ export async function generateWithFailover(params: {
         isVisionProvider(candidate.provider) ? params.images : undefined
       );
 
+      // Enable Anthropic ephemeral prompt caching on the system prompt (90% off cached input reads!)
+      const useAnthropicCaching = candidate.provider === "anthropic";
+      const finalMessages: ModelMessage[] = useAnthropicCaching
+        ? [
+            {
+              role: "system",
+              content: effectiveSystem,
+              providerOptions: {
+                anthropic: { cacheControl: { type: "ephemeral" } },
+              },
+            },
+            ...modelMessages,
+          ]
+        : modelMessages;
+
       const isGemini3 =
         candidate.provider === "gemini" &&
         /^gemini-3/i.test(candidate.modelId);
 
       const res = await generateText({
         model: candidate.model,
-        system: effectiveSystem,
-        messages: modelMessages,
+        system: useAnthropicCaching ? undefined : effectiveSystem,
+        messages: finalMessages,
         maxOutputTokens,
         maxRetries: 1,
         abortSignal: AbortSignal.timeout(110_000),
@@ -148,6 +172,7 @@ export async function generateWithFailover(params: {
         resolved: candidate,
         inputTokens: usage.inputTokens,
         outputTokens: usage.outputTokens,
+        cachedInputTokens: usage.cachedInputTokens,
       };
     } catch (err) {
       lastError = extractErrorMessage(err);

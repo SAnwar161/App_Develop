@@ -2,7 +2,97 @@ import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 
 export const PRO_MONTHLY_CREDITS = 30_000;
 export const HOSTING_MONTHLY_CREDITS = 3_000;
-export const FREE_STARTER_CREDITS = 5_000;
+export const FREE_STARTER_CREDITS = 1_200;
+
+/**
+ * Margin-protected credit unit: 1 credit = $0.00025 raw API cost ($0.25 per 1,000 credits).
+ * - Pro $19/mo (30,000 credits) hard-caps max raw AI cost at $7.50 -> ~47% worst-case / ~68% blended gross margin.
+ * - Free Trial (1,200 credits) hard-caps raw AI cost at $0.30 per free signup.
+ * - $5 Top-Up (5,000 credits) hard-caps AI cost at $1.25 (~66% margin); $12 Top-Up (15,000) at $3.75 (~60% margin).
+ */
+export const USD_COST_PER_CREDIT = 0.00025;
+
+interface ModelTokenPricing {
+  inputPer1M: number;
+  cachedInputPer1M: number;
+  outputPer1M: number;
+}
+
+export function getModelTokenPricing(
+  provider?: string,
+  model?: string
+): ModelTokenPricing {
+  const p = (provider || "").toLowerCase();
+  const m = (model || "").toLowerCase();
+
+  if (p === "anthropic" || m.includes("claude")) {
+    if (m.includes("opus")) {
+      return { inputPer1M: 15.0, cachedInputPer1M: 1.5, outputPer1M: 75.0 };
+    }
+    if (m.includes("haiku")) {
+      return { inputPer1M: 0.8, cachedInputPer1M: 0.08, outputPer1M: 4.0 };
+    }
+    // Claude Sonnet 4.5 / 3.7 / 3.5
+    return { inputPer1M: 3.0, cachedInputPer1M: 0.3, outputPer1M: 15.0 };
+  }
+
+  if (p === "openai" || m.startsWith("gpt-")) {
+    if (m.includes("nano")) {
+      return { inputPer1M: 0.1, cachedInputPer1M: 0.025, outputPer1M: 0.4 };
+    }
+    if (m.includes("mini")) {
+      return { inputPer1M: 0.4, cachedInputPer1M: 0.1, outputPer1M: 1.6 };
+    }
+    // GPT-4.1 / GPT-4o / flagship OpenAI
+    return { inputPer1M: 2.0, cachedInputPer1M: 0.5, outputPer1M: 8.0 };
+  }
+
+  if (p === "gemini" || m.includes("gemini")) {
+    if (m.includes("lite")) {
+      return { inputPer1M: 0.1, cachedInputPer1M: 0.025, outputPer1M: 0.4 };
+    }
+    if (m.includes("pro") && !m.includes("flash")) {
+      return { inputPer1M: 1.25, cachedInputPer1M: 0.125, outputPer1M: 10.0 };
+    }
+    // Gemini 3 Flash / 2.5 Flash
+    return { inputPer1M: 0.5, cachedInputPer1M: 0.05, outputPer1M: 3.0 };
+  }
+
+  if (p === "groq") {
+    return { inputPer1M: 0.2, cachedInputPer1M: 0.1, outputPer1M: 0.6 };
+  }
+
+  if (p === "grok" || m.includes("grok")) {
+    if (m.includes("non-reasoning") || m.includes("fast") || m.includes("mini")) {
+      return { inputPer1M: 0.5, cachedInputPer1M: 0.125, outputPer1M: 2.0 };
+    }
+    return { inputPer1M: 3.0, cachedInputPer1M: 0.75, outputPer1M: 15.0 };
+  }
+
+  // Conservative default fallback rate
+  return { inputPer1M: 1.0, cachedInputPer1M: 0.25, outputPer1M: 4.0 };
+}
+
+export function estimateApiCostUsd(params: {
+  provider?: string;
+  model?: string;
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens?: number;
+}): number {
+  const rates = getModelTokenPricing(params.provider, params.model);
+  const safeInput = Math.max(0, params.inputTokens);
+  const safeCached = Math.min(safeInput, Math.max(0, params.cachedInputTokens ?? 0));
+  const uncachedInput = safeInput - safeCached;
+  const safeOutput = Math.max(0, params.outputTokens);
+
+  return (
+    (uncachedInput * rates.inputPer1M +
+      safeCached * rates.cachedInputPer1M +
+      safeOutput * rates.outputPer1M) /
+    1_000_000
+  );
+}
 
 export const CREDIT_TOPUP_PACKS = {
   "starter-5k": {
@@ -25,30 +115,55 @@ export const CREDIT_TOPUP_PACKS = {
 
 export type CreditTopUpPackId = keyof typeof CREDIT_TOPUP_PACKS;
 
+/**
+ * Cost-weighted credit metering: converts actual model USD API cost into credits
+ * at USD_COST_PER_CREDIT ($0.00025/credit) so gross margin stays protected across
+ * both budget engines (Gemini Flash / Groq) and flagship engines (Claude / GPT-4.1).
+ */
 export function calculateCreditsFromTokens(
   inputTokens: number,
-  outputTokens: number
+  outputTokens: number,
+  options?: {
+    provider?: string;
+    model?: string;
+    cachedInputTokens?: number;
+  }
 ): number {
-  const total = Math.max(0, inputTokens) + Math.max(0, outputTokens);
-  return Math.max(1, Math.ceil(total / 250));
+  const usdCost = estimateApiCostUsd({
+    provider: options?.provider,
+    model: options?.model,
+    inputTokens,
+    outputTokens,
+    cachedInputTokens: options?.cachedInputTokens,
+  });
+  return Math.max(1, Math.ceil(usdCost / USD_COST_PER_CREDIT));
 }
 
 /**
- * Safely extracts input/output token counts from AI SDK v6 generateText/generateObject results,
- * falling back to ~4 chars/token estimation if a provider omits usage metadata.
+ * Safely extracts input, cached-input, and output token counts from AI SDK v6
+ * generateText/generateObject results, falling back to ~4 chars/token estimation
+ * if a provider omits usage metadata.
  */
 export function extractTokenUsage(
   result: {
-    totalUsage?: { inputTokens?: number; outputTokens?: number };
+    totalUsage?: {
+      inputTokens?: number;
+      outputTokens?: number;
+      cachedInputTokens?: number;
+      inputTokenDetails?: { cacheReadTokens?: number };
+    };
     usage?: {
       inputTokens?: number;
       outputTokens?: number;
+      cachedInputTokens?: number;
+      inputTokenDetails?: { cacheReadTokens?: number };
       promptTokens?: number;
       completionTokens?: number;
     };
+    providerMetadata?: Record<string, Record<string, unknown>>;
   },
   fallbackChars?: { inputChars: number; outputChars: number }
-): { inputTokens: number; outputTokens: number } {
+): { inputTokens: number; outputTokens: number; cachedInputTokens: number } {
   let inputTokens =
     result.totalUsage?.inputTokens ??
     result.usage?.inputTokens ??
@@ -60,8 +175,23 @@ export function extractTokenUsage(
     result.usage?.completionTokens ??
     0;
 
+  const anthropicCacheRead =
+    typeof result.providerMetadata?.anthropic?.cacheReadInputTokens === "number"
+      ? (result.providerMetadata.anthropic.cacheReadInputTokens as number)
+      : 0;
+  let cachedInputTokens =
+    result.totalUsage?.inputTokenDetails?.cacheReadTokens ??
+    result.totalUsage?.cachedInputTokens ??
+    result.usage?.inputTokenDetails?.cacheReadTokens ??
+    result.usage?.cachedInputTokens ??
+    anthropicCacheRead ??
+    0;
+
   if (!Number.isFinite(inputTokens) || inputTokens < 0) inputTokens = 0;
   if (!Number.isFinite(outputTokens) || outputTokens < 0) outputTokens = 0;
+  if (!Number.isFinite(cachedInputTokens) || cachedInputTokens < 0) {
+    cachedInputTokens = 0;
+  }
 
   if (inputTokens === 0 && fallbackChars && fallbackChars.inputChars > 0) {
     inputTokens = Math.max(1, Math.ceil(fallbackChars.inputChars / 4));
@@ -69,10 +199,12 @@ export function extractTokenUsage(
   if (outputTokens === 0 && fallbackChars && fallbackChars.outputChars > 0) {
     outputTokens = Math.max(1, Math.ceil(fallbackChars.outputChars / 4));
   }
+  cachedInputTokens = Math.min(inputTokens, cachedInputTokens);
 
   return {
     inputTokens: Math.round(inputTokens),
     outputTokens: Math.round(outputTokens),
+    cachedInputTokens: Math.round(cachedInputTokens),
   };
 }
 
@@ -108,10 +240,16 @@ export async function deductCredits(params: {
   model: string;
   inputTokens: number;
   outputTokens: number;
+  cachedInputTokens?: number;
 }): Promise<{ creditsUsed: number; remainingBalance: number | null }> {
   const creditsUsed = calculateCreditsFromTokens(
     params.inputTokens,
-    params.outputTokens
+    params.outputTokens,
+    {
+      provider: params.provider,
+      model: params.model,
+      cachedInputTokens: params.cachedInputTokens,
+    }
   );
 
   const admin = createAdminSupabaseClient();

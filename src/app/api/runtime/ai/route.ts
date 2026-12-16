@@ -150,7 +150,7 @@ export async function POST(request: Request) {
       }
     }
 
-    const primary = resolveModel("auto", "interview");
+    const primary = resolveModel("auto", "interview", { tier: "free" });
     if (!primary) {
       return NextResponse.json(
         { error: "No AI providers configured on AppForge host." },
@@ -158,7 +158,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const candidates = [primary, ...getFallbackModels(primary)];
+    const candidates = [primary, ...getFallbackModels(primary, { tier: "free" })];
     let lastError: unknown = null;
 
     for (const candidate of candidates) {
@@ -196,6 +196,7 @@ export async function POST(request: Request) {
             model: candidate.modelId,
             inputTokens: tokenUsage.inputTokens,
             outputTokens: tokenUsage.outputTokens,
+            cachedInputTokens: tokenUsage.cachedInputTokens,
           });
         }
 

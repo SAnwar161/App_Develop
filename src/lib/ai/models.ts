@@ -23,6 +23,8 @@ export type InternalProvider =
   | "groq"
   | "grok";
 
+export type RoutingTier = "free" | "paid";
+
 type InternalTarget =
   | "anthropic-pro"
   | "anthropic-fast"
@@ -162,51 +164,71 @@ function instantiateTarget(target: InternalTarget): ResolvedModel | null {
 }
 
 /**
- * Auto (RouteLLM) multi-provider router across Anthropic, OpenAI, Google Gemini, and Groq/xAI.
- * Automatically promotes flagship coding engines (Anthropic/OpenAI) if keys are configured,
- * while preserving seamless Gemini + Groq operation with zero config changes.
+ * Auto (RouteLLM) tier-aware multi-provider router across Anthropic, OpenAI, Google Gemini, and Groq/xAI.
+ * - "paid" tier (Hosting / Pro / Admin): unlocks flagship coding engines (Anthropic/OpenAI) first.
+ * - "free" tier ($0 Free Trial & fast utility tasks): stays on cost-efficient Gemini Flash / Groq engines
+ *   to protect gross margin and prevent unmonetized flagship API burn.
  */
 export function resolveModel(
   choice: ModelChoice,
-  task: TaskKind
+  task: TaskKind,
+  options?: { tier?: RoutingTier }
 ): ResolvedModel | null {
   const status = getConfiguredProviders();
   if (!status.hasAny) {
     return null;
   }
 
+  const tier: RoutingTier = options?.tier ?? "paid";
+
   const priorityOrder: InternalTarget[] =
     choice !== "auto"
       ? [choice]
-      : task === "interview"
-        ? ["grok-fast", "anthropic-fast", "openai-fast", "gemini-flash", "gemini-pro"]
-        : task === "edit" || task === "debug"
-          ? ["anthropic-pro", "openai-pro", "gemini-pro", "grok-pro", "gemini-flash"]
-          : [
-              // scaffold: flagship high-output coding models first
-              "anthropic-pro",
-              "openai-pro",
-              "gemini-pro",
-              "grok-pro",
-              "gemini-flash",
-            ];
+      : tier === "free"
+        ? task === "interview"
+          ? ["grok-fast", "gemini-flash", "gemini-pro", "grok-pro"]
+          : ["gemini-pro", "grok-pro", "gemini-flash", "grok-fast"]
+        : task === "interview"
+          ? ["grok-fast", "gemini-flash", "anthropic-fast", "openai-fast", "gemini-pro"]
+          : task === "edit" || task === "debug"
+            ? ["anthropic-pro", "openai-pro", "gemini-pro", "grok-pro", "gemini-flash"]
+            : [
+                // scaffold: flagship high-output coding models first for paid/admin tier
+                "anthropic-pro",
+                "openai-pro",
+                "gemini-pro",
+                "grok-pro",
+                "gemini-flash",
+              ];
 
   for (const target of priorityOrder) {
     const inst = instantiateTarget(target);
     if (inst) return inst;
   }
 
-  // Final safety fallback across every known target
-  const allTargets: InternalTarget[] = [
-    "anthropic-pro",
-    "openai-pro",
-    "gemini-pro",
-    "grok-pro",
-    "anthropic-fast",
-    "openai-fast",
-    "gemini-flash",
-    "grok-fast",
-  ];
+  // Final safety fallback across every known target (budget-first for free tier)
+  const allTargets: InternalTarget[] =
+    tier === "free"
+      ? [
+          "gemini-pro",
+          "grok-pro",
+          "gemini-flash",
+          "grok-fast",
+          "openai-fast",
+          "anthropic-fast",
+          "openai-pro",
+          "anthropic-pro",
+        ]
+      : [
+          "anthropic-pro",
+          "openai-pro",
+          "gemini-pro",
+          "grok-pro",
+          "anthropic-fast",
+          "openai-fast",
+          "gemini-flash",
+          "grok-fast",
+        ];
   for (const target of allTargets) {
     const inst = instantiateTarget(target);
     if (inst) return inst;
@@ -217,23 +239,37 @@ export function resolveModel(
 
 /**
  * Ordered cross-provider fallback chain when a model hits 429 / quota / transient failures.
+ * Respects routing tier so Free Trial accounts never accidentally fail over to expensive flagship models.
  */
-export function getFallbackModels(primary: ResolvedModel): ResolvedModel[] {
-  const order: InternalTarget[] = [
-    "anthropic-pro",
-    "openai-pro",
-    "gemini-pro",
-    "grok-pro",
-    "anthropic-fast",
-    "openai-fast",
-    "gemini-flash",
-    "grok-fast",
-  ];
+export function getFallbackModels(
+  primary: ResolvedModel,
+  options?: { tier?: RoutingTier }
+): ResolvedModel[] {
+  const tier: RoutingTier = options?.tier ?? "paid";
+
+  const order: InternalTarget[] =
+    tier === "free"
+      ? ["gemini-pro", "grok-pro", "gemini-flash", "grok-fast"]
+      : [
+          "anthropic-pro",
+          "openai-pro",
+          "gemini-pro",
+          "grok-pro",
+          "anthropic-fast",
+          "openai-fast",
+          "gemini-flash",
+          "grok-fast",
+        ];
 
   // Prioritize distinct providers first before falling back to same-provider fast tier
   const distinctFirst = [
-    ...order.filter((t) => !t.startsWith(primary.provider === "groq" ? "grok" : primary.provider)),
-    ...order.filter((t) => t.startsWith(primary.provider === "groq" ? "grok" : primary.provider)),
+    ...order.filter(
+      (t) =>
+        !t.startsWith(primary.provider === "groq" ? "grok" : primary.provider)
+    ),
+    ...order.filter((t) =>
+      t.startsWith(primary.provider === "groq" ? "grok" : primary.provider)
+    ),
   ];
 
   const results: ResolvedModel[] = [];

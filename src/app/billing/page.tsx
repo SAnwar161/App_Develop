@@ -203,7 +203,7 @@ export default async function BillingPage({
               </p>
               <ul className="mt-5 space-y-2.5 text-xs text-slate-300">
                 {[
-                  "5,000 starter build credits",
+                  `${FREE_STARTER_CREDITS.toLocaleString()} starter build credits`,
                   "Auto (RouteLLM) intelligent AI routing",
                   "2 GB RAM live E2B cloud sandboxes",
                   "7-day trial Vercel hosting (auto-cleaned on expiry)",

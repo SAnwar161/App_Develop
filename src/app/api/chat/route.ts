@@ -10,6 +10,7 @@ import {
 import {
   resolveModel,
   type ResolvedModel,
+  type RoutingTier,
 } from "@/lib/ai/models";
 import {
   AGENTIC_EDIT_SYSTEM_PROMPT,
@@ -117,10 +118,74 @@ export async function POST(request: Request) {
       .reverse()
       .find((m) => m.role === "user");
 
-    // RouteLLM automatically selects a vision-capable flagship engine when screenshots are attached
-    const effectiveChoice: ModelChoice = modelChoice as ModelChoice;
+    const auth = await requireAuthenticatedUser(
+      "Please sign in to build or edit apps with Auto (RouteLLM)."
+    );
+    if (!auth.ok) return auth.response;
 
-    const resolved = resolveModel(effectiveChoice, task as TaskKind);
+    const { supabase, userId: authedUserId, isAdmin } = auth;
+    let existingSnapshotKey: string | null = null;
+    const isUuid = UUID_REGEX.test(projectId);
+
+    const ownership = await verifyProjectAndSandboxOwnership({
+      supabase,
+      userId: authedUserId,
+      isAdmin,
+      projectId,
+      sandboxId,
+      allowUnlinkedSandbox: true,
+    });
+    if (!ownership.ok) return ownership.response;
+
+    // Never allow a client to attach to someone else's sandboxId
+    const safeSandboxId =
+      !supabase || isAdmin
+        ? sandboxId
+        : ownership.project?.sandbox_id ?? null;
+
+    let userPlan = "free";
+    if (supabase && authedUserId) {
+      // Enforce real credit balance before spending AI tokens
+      const balanceInfo = await getUserCreditBalance(authedUserId);
+      if (balanceInfo) {
+        userPlan = balanceInfo.plan;
+      }
+      if (balanceInfo && balanceInfo.creditBalance <= 0) {
+        return NextResponse.json(
+          {
+            error:
+              "You have 0 build credits remaining. Upgrade to Pro or buy a credit pack on /billing to continue building.",
+            code: "OUT_OF_CREDITS",
+          },
+          { status: 402 }
+        );
+      }
+
+      if (isUuid) {
+        existingSnapshotKey = ownership.project?.snapshot_key ?? null;
+
+        if (latestUserMessage) {
+          await supabase.from("messages").insert({
+            project_id: projectId,
+            user_id: authedUserId,
+            role: "user",
+            content: latestUserMessage.content,
+          });
+        }
+      }
+    }
+
+    // Tier-aware routing: paid subscribers & platform admins unlock flagship coding engines;
+    // Free Trial accounts stay on cost-efficient engines so gross margin stays protected.
+    const routingTier: RoutingTier =
+      !supabase || isAdmin || userPlan === "pro" || userPlan === "hosting"
+        ? "paid"
+        : "free";
+
+    const effectiveChoice: ModelChoice = modelChoice as ModelChoice;
+    const resolved = resolveModel(effectiveChoice, task as TaskKind, {
+      tier: routingTier,
+    });
 
     if (!resolved) {
       const stream = new ReadableStream({
@@ -147,59 +212,6 @@ export async function POST(request: Request) {
       });
     }
 
-    const auth = await requireAuthenticatedUser(
-      "Please sign in to build or edit apps with Auto (RouteLLM)."
-    );
-    if (!auth.ok) return auth.response;
-
-    const { supabase, userId: authedUserId, isAdmin } = auth;
-    let existingSnapshotKey: string | null = null;
-    const isUuid = UUID_REGEX.test(projectId);
-
-    const ownership = await verifyProjectAndSandboxOwnership({
-      supabase,
-      userId: authedUserId,
-      isAdmin,
-      projectId,
-      sandboxId,
-      allowUnlinkedSandbox: true,
-    });
-    if (!ownership.ok) return ownership.response;
-
-    // Never allow a client to attach to someone else's sandboxId
-    const safeSandboxId =
-      !supabase || isAdmin
-        ? sandboxId
-        : ownership.project?.sandbox_id ?? null;
-
-    if (supabase && authedUserId) {
-      // Enforce real credit balance before spending AI tokens
-      const balanceInfo = await getUserCreditBalance(authedUserId);
-      if (balanceInfo && balanceInfo.creditBalance <= 0) {
-        return NextResponse.json(
-          {
-            error:
-              "You have 0 build credits remaining. Upgrade to Pro on /billing to continue building.",
-            code: "OUT_OF_CREDITS",
-          },
-          { status: 402 }
-        );
-      }
-
-      if (isUuid) {
-        existingSnapshotKey = ownership.project?.snapshot_key ?? null;
-
-        if (latestUserMessage) {
-          await supabase.from("messages").insert({
-            project_id: projectId,
-            user_id: authedUserId,
-            role: "user",
-            content: latestUserMessage.content,
-          });
-        }
-      }
-    }
-
     const e2bEnabled = isE2BConfigured();
 
     const stream = new ReadableStream({
@@ -207,6 +219,7 @@ export async function POST(request: Request) {
         const toolTrace: AgentToolStep[] = [];
         let totalInputTokens = 0;
         let totalOutputTokens = 0;
+        let totalCachedInputTokens = 0;
         let creditsAlreadyDeducted = false;
         let activeResolved: ResolvedModel = resolved;
 
@@ -228,6 +241,7 @@ export async function POST(request: Request) {
             );
             const planRes = await generateWithFailover({
               primary: resolved,
+              tier: routingTier,
               system: PLAN_ONLY_SYSTEM_PROMPT,
               messages,
               onSwitch: () => {
@@ -249,6 +263,7 @@ export async function POST(request: Request) {
                 model: planRes.resolved.modelId,
                 inputTokens: planRes.inputTokens,
                 outputTokens: planRes.outputTokens,
+                cachedInputTokens: planRes.cachedInputTokens,
               });
             }
             controller.enqueue(
@@ -553,6 +568,7 @@ export async function POST(request: Request) {
               const archSystem = `${ARCHITECT_SYSTEM_PROMPT}\n\n=== TARGET BUILD TYPE: ${typePreset.label.toUpperCase()} ===\n${typePreset.builderGuidance}`;
               const archRes = await generateWithFailover({
                 primary: activeResolved,
+                tier: routingTier,
                 system: `${archSystem}\n\n=== CURRENT WORKSPACE ===\n${workspaceContext}`,
                 compactSystem: `${archSystem}\n\n=== CURRENT WORKSPACE ===\n${compactWorkspaceContext}`,
                 messages: conversationHistory,
@@ -563,6 +579,7 @@ export async function POST(request: Request) {
               activeResolved = archRes.resolved;
               totalInputTokens += archRes.inputTokens;
               totalOutputTokens += archRes.outputTokens;
+              totalCachedInputTokens += archRes.cachedInputTokens;
               blueprintText = archRes.text.trim();
               emitStep({
                 id: archId,
@@ -597,6 +614,7 @@ export async function POST(request: Request) {
 
             const backendRes = await generateWithFailover({
               primary: activeResolved,
+              tier: routingTier,
               system: `${backendBaseSystem}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${workspaceContext}`,
               compactSystem: `${backendBaseSystem}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${compactWorkspaceContext}`,
               messages: [
@@ -613,6 +631,7 @@ export async function POST(request: Request) {
             activeResolved = backendRes.resolved;
             totalInputTokens += backendRes.inputTokens;
             totalOutputTokens += backendRes.outputTokens;
+            totalCachedInputTokens += backendRes.cachedInputTokens;
             await applyParsedOutput(backendRes.text);
 
             emitStep({
@@ -651,6 +670,7 @@ export async function POST(request: Request) {
                 ]);
                 const schemaFix = await generateWithFailover({
                   primary: activeResolved,
+                  tier: routingTier,
                   system: `${backendBaseSystem}\n\n=== WORKSPACE ===\n${freshFull}`,
                   compactSystem: `${backendBaseSystem}\n\n=== WORKSPACE ===\n${freshCompact}`,
                   messages: [
@@ -664,6 +684,7 @@ export async function POST(request: Request) {
                 activeResolved = schemaFix.resolved;
                 totalInputTokens += schemaFix.inputTokens;
                 totalOutputTokens += schemaFix.outputTokens;
+                totalCachedInputTokens += schemaFix.cachedInputTokens;
                 await applyParsedOutput(schemaFix.text);
                 await safeRunCommand(
                   sandbox,
@@ -719,6 +740,7 @@ export async function POST(request: Request) {
 
               const feResult = await generateWithFailover({
                 primary: activeResolved,
+                tier: routingTier,
                 system: `${frontendBaseSystem}\n\n=== VERIFIED BACKEND & WORKSPACE SNAPSHOT ===\n${workspaceContext}`,
                 compactSystem: `${frontendBaseSystem}\n\n=== VERIFIED BACKEND & WORKSPACE SNAPSHOT ===\n${compactWorkspaceContext}`,
                 messages: feMessages,
@@ -729,6 +751,7 @@ export async function POST(request: Request) {
               activeResolved = feResult.resolved;
               totalInputTokens += feResult.inputTokens;
               totalOutputTokens += feResult.outputTokens;
+              totalCachedInputTokens += feResult.cachedInputTokens;
 
               emitStep({
                 id: feStepId,
@@ -802,6 +825,7 @@ export async function POST(request: Request) {
             const agentResult = await runToolCallingAgent({
               sandbox,
               primary: activeResolved,
+              tier: routingTier,
               system: `${agenticEditPromptForType}\n\n=== WORKSPACE OVERVIEW ===\n${projectOverview}`,
               messages: conversationHistory,
               images,
@@ -819,6 +843,7 @@ export async function POST(request: Request) {
             activeResolved = agentResult.resolved;
             totalInputTokens += agentResult.inputTokens;
             totalOutputTokens += agentResult.outputTokens;
+            totalCachedInputTokens += agentResult.cachedInputTokens;
             agentVerifiedTscClean = agentResult.lastTscPassed;
             agentSyncedPrisma = agentResult.lastPrismaSynced;
 
@@ -887,6 +912,7 @@ export async function POST(request: Request) {
 
                 const genResult = await generateWithFailover({
                   primary: activeResolved,
+                  tier: routingTier,
                   system: `${editPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${workspaceContext}`,
                   compactSystem: `${editPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${compactWorkspaceContext}`,
                   messages: passMessages,
@@ -897,6 +923,7 @@ export async function POST(request: Request) {
                 activeResolved = genResult.resolved;
                 totalInputTokens += genResult.inputTokens;
                 totalOutputTokens += genResult.outputTokens;
+                totalCachedInputTokens += genResult.cachedInputTokens;
 
                 emitStep({
                   id: genStepId,
@@ -1194,6 +1221,7 @@ Output ONLY the remaining/updated \`<appforge_patch>\` or \`<appforge_file>\` bl
               ]);
               const fixResult = await generateWithFailover({
                 primary: activeResolved,
+                tier: routingTier,
                 system: `${editPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedContext}`,
                 compactSystem: `${editPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedCompactContext}`,
                 messages: [
@@ -1211,6 +1239,7 @@ Output ONLY the remaining/updated \`<appforge_patch>\` or \`<appforge_file>\` bl
               activeResolved = fixResult.resolved;
               totalInputTokens += fixResult.inputTokens;
               totalOutputTokens += fixResult.outputTokens;
+              totalCachedInputTokens += fixResult.cachedInputTokens;
 
               emitStep({
                 id: fixId,
@@ -1285,6 +1314,7 @@ Output ONLY the remaining/updated \`<appforge_patch>\` or \`<appforge_file>\` bl
               ]);
               const rtFix = await generateWithFailover({
                 primary: activeResolved,
+                tier: routingTier,
                 system: `${editPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedContext}`,
                 compactSystem: `${editPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedCompactContext}`,
                 messages: [
@@ -1304,6 +1334,7 @@ Output ONLY the remaining/updated \`<appforge_patch>\` or \`<appforge_file>\` bl
               activeResolved = rtFix.resolved;
               totalInputTokens += rtFix.inputTokens;
               totalOutputTokens += rtFix.outputTokens;
+              totalCachedInputTokens += rtFix.cachedInputTokens;
               await applyParsedOutput(rtFix.text);
 
               await safeRunCommand(
@@ -1390,6 +1421,7 @@ Output ONLY the remaining/updated \`<appforge_patch>\` or \`<appforge_file>\` bl
               model: activeResolved.modelId,
               inputTokens: totalInputTokens,
               outputTokens: totalOutputTokens,
+              cachedInputTokens: totalCachedInputTokens,
             });
             creditsUsed = creditRes.creditsUsed;
             remainingCredits = creditRes.remainingBalance;
@@ -1448,6 +1480,7 @@ Output ONLY the remaining/updated \`<appforge_patch>\` or \`<appforge_file>\` bl
               model: activeResolved.modelId,
               inputTokens: totalInputTokens,
               outputTokens: totalOutputTokens,
+              cachedInputTokens: totalCachedInputTokens,
             }).catch(() => {});
           }
           const message = extractErrorMessage(err);
