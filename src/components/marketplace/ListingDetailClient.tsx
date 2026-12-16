@@ -148,6 +148,7 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
   const [livePreviewUrl, setLivePreviewUrl] = useState<string | null>(null);
   const [bootingPreview, setBootingPreview] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewLogs, setPreviewLogs] = useState<string[]>([]);
   const [previewRequestedForId, setPreviewRequestedForId] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
 
@@ -225,6 +226,7 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
     async (targetId: string, forceReload = false) => {
       setBootingPreview(true);
       setPreviewError(null);
+      setPreviewLogs([]);
       if (forceReload) setLivePreviewUrl(null);
       try {
         const res = await fetch(
@@ -237,6 +239,11 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
         );
         const data = await res.json();
         if (!res.ok || !data.previewUrl) {
+          if (Array.isArray(data.logs)) {
+            setPreviewLogs(
+              data.logs.filter((l: unknown): l is string => typeof l === "string")
+            );
+          }
           throw new Error(data.error || "Could not launch live app preview.");
         }
         setLivePreviewUrl(String(data.previewUrl));
@@ -732,17 +739,34 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
             ) : (
               <div className="p-6 sm:p-8">
                 {previewError && (
-                  <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
-                    <span>{previewError}</span>
-                    {listing.hasSnapshot && (
-                      <button
-                        type="button"
-                        onClick={() => void launchLivePreview(listing.id)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-amber-500/20 px-2.5 py-1 font-semibold text-amber-100 hover:bg-amber-500/30"
-                      >
-                        <RefreshCw className="h-3 w-3" />
-                        Retry Preview
-                      </button>
+                  <div className="mb-4 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-xs text-amber-200">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>{previewError}</span>
+                      <div className="flex items-center gap-2">
+                        {listing.hasSnapshot && (
+                          <button
+                            type="button"
+                            onClick={() => void launchLivePreview(listing.id, true)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-amber-500/20 px-2.5 py-1 font-semibold text-amber-100 hover:bg-amber-500/30"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            Retry Preview
+                          </button>
+                        )}
+                        {(listing.isOwnedByViewer || isAdmin) && (
+                          <Link
+                            href={`/project/${encodeURIComponent(listing.projectId)}`}
+                            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 font-semibold text-white hover:bg-indigo-500"
+                          >
+                            Open in Studio →
+                          </Link>
+                        )}
+                      </div>
+                    </div>
+                    {previewLogs.length > 0 && (
+                      <pre className="mt-3 max-h-44 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-amber-500/25 bg-black/50 p-2.5 font-mono text-[11px] text-amber-100/90">
+                        {previewLogs.join("\n")}
+                      </pre>
                     )}
                   </div>
                 )}

@@ -1,10 +1,15 @@
 import { NextResponse } from "next/server";
 import { UUID_REGEX } from "@/lib/auth/api-guard";
-import { getOrCreateSandbox, isE2BConfigured } from "@/lib/sandbox/e2b";
+import {
+  getOrCreateSandbox,
+  isE2BConfigured,
+  readDevLogs,
+  startOrRestartDevServer,
+} from "@/lib/sandbox/e2b";
 import { restoreProjectSnapshot } from "@/lib/sandbox/snapshot";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 
-export const maxDuration = 120;
+export const maxDuration = 240;
 
 async function isUrlAliveAndCustom(url: string): Promise<boolean> {
   try {
@@ -129,12 +134,27 @@ export async function POST(
       project.snapshot_key
     );
 
-    // Double-check that the running container isn't serving the starter splash page
-    if (
-      forceReload ||
-      !(await isUrlAliveAndCustom(session.previewUrl))
-    ) {
-      await restoreProjectSnapshot(session.sandbox, project.snapshot_key);
+    // Double-check that the running container isn't serving the starter splash page or closed port
+    let ready = !forceReload && (await isUrlAliveAndCustom(session.previewUrl));
+    if (!ready) {
+      ready = await restoreProjectSnapshot(session.sandbox, project.snapshot_key);
+    }
+    if (!ready) {
+      ready = await startOrRestartDevServer(session.sandbox);
+    }
+
+    // Final HTTP verification so we never hand a 502 Bad Gateway URL to the iframe
+    const finalAlive = ready && (await isUrlAliveAndCustom(session.previewUrl));
+    if (!finalAlive) {
+      const devLogs = (await readDevLogs(session.sandbox)).slice(-25);
+      return NextResponse.json(
+        {
+          error:
+            "Uploaded app sandbox booted, but its dev server did not start listening on port 3000. Check the startup log below (common causes: missing env vars, non-web repo, or build error).",
+          logs: devLogs,
+        },
+        { status: 422 }
+      );
     }
 
     // Cache the warm sandbox_id & preview_url on the project so subsequent visitors load instantly

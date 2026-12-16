@@ -99,20 +99,53 @@ if [ ! -f package.json ] && [ ! -f index.html ]; then
 fi
 
 if [ -f package.json ]; then
-  node -e '
+  rm -f package-lock.json
+  INSTALL_MODE=$(node -e '
     const fs = require("fs");
     const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
     const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
     const missing = Object.keys(deps).filter((d) => !fs.existsSync("node_modules/" + d));
-    if (missing.length > 0) process.exit(42);
-    // Also detect major Next.js version mismatch (e.g. uploaded Next 15 over prewarmed Next 14)
-    if (deps.next && fs.existsSync("node_modules/next/package.json")) {
-      const installedNext = JSON.parse(fs.readFileSync("node_modules/next/package.json", "utf8")).version || "";
-      const wantedMajor = String(deps.next).match(/(\\d+)/)?.[1];
-      const installedMajor = installedNext.split(".")[0];
-      if (wantedMajor && installedMajor && wantedMajor !== installedMajor) process.exit(42);
+    // Clean-reinstall if major Next.js or React version differs from prewarmed node_modules (Next 14 / React 18)
+    let majorMismatch = false;
+    for (const key of ["next", "react"]) {
+      if (deps[key] && fs.existsSync("node_modules/" + key + "/package.json")) {
+        const installedVer = JSON.parse(fs.readFileSync("node_modules/" + key + "/package.json", "utf8")).version || "";
+        const wantedMajor = String(deps[key]).match(/(\\d+)/)?.[1];
+        const installedMajor = installedVer.split(".")[0];
+        if (wantedMajor && installedMajor && wantedMajor !== installedMajor) {
+          majorMismatch = true;
+        }
+      }
     }
-  ' || npm install --legacy-peer-deps --no-audit --no-fund || true
+    if (majorMismatch) { console.log("clean"); }
+    else if (missing.length > 0) { console.log("install"); }
+    else { console.log("ok"); }
+  ' 2>/dev/null || echo "install")
+
+  if [ "$INSTALL_MODE" = "clean" ]; then
+    rm -rf node_modules
+    npm install --legacy-peer-deps --no-audit --no-fund || true
+  elif [ "$INSTALL_MODE" = "install" ]; then
+    npm install --legacy-peer-deps --no-audit --no-fund || true
+  fi
+
+  # For Vite 6+ apps, ensure *.e2b.app preview hosts are allowed
+  if [ -f vite.config.ts ] || [ -f vite.config.js ] || [ -f vite.config.mjs ]; then
+    node -e '
+      const fs = require("fs");
+      for (const f of ["vite.config.ts", "vite.config.js", "vite.config.mjs"]) {
+        if (!fs.existsSync(f)) continue;
+        let txt = fs.readFileSync(f, "utf8");
+        if (!txt.includes("allowedHosts") && txt.includes("defineConfig(")) {
+          txt = txt.replace(/server\s*:\s*\{/, "server: { allowedHosts: true, ");
+          if (!txt.includes("allowedHosts")) {
+            txt = txt.replace(/defineConfig\(\s*\{/, "defineConfig({ server: { allowedHosts: true }, ");
+          }
+          fs.writeFileSync(f, txt);
+        }
+      }
+    ' || true
+  fi
 fi
 
 if [ -f prisma/schema.prisma ]; then
@@ -125,7 +158,7 @@ fi
 
   const extract = await safeRunCommand(sandbox, restoreCmd, {
     cwd: "/home/user",
-    timeoutMs: 180_000,
+    timeoutMs: 210_000,
   });
 
   if (extract.exitCode !== 0) {
@@ -133,8 +166,7 @@ fi
     return false;
   }
 
-  await startOrRestartDevServer(sandbox);
-  return true;
+  return startOrRestartDevServer(sandbox);
 }
 
 export async function deleteProjectSnapshot(
