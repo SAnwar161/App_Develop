@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { runToolCallingAgent } from "@/lib/ai/agent-runner";
 import { generateWithFailover } from "@/lib/ai/failover";
 import {
   applyPatchHunksToContent,
@@ -11,6 +12,7 @@ import {
   type ResolvedModel,
 } from "@/lib/ai/models";
 import {
+  AGENTIC_EDIT_SYSTEM_PROMPT,
   ARCHITECT_SYSTEM_PROMPT,
   BACKEND_STAGE_SYSTEM_PROMPT,
   BUILDER_SYSTEM_PROMPT,
@@ -20,6 +22,7 @@ import {
 } from "@/lib/ai/prompts";
 import {
   assessMvpRichness,
+  buildCompactProjectOverview,
   buildWorkspaceContext,
   extractMentionedFilePaths,
   isStarterPageStillUnchanged,
@@ -109,6 +112,7 @@ export async function POST(request: Request) {
     const typePreset = getAppTypePreset(appType);
     const builderPromptForType = `${BUILDER_SYSTEM_PROMPT}\n\n=== TARGET BUILD TYPE: ${typePreset.label.toUpperCase()} ===\n${typePreset.builderGuidance}`;
     const editPromptForType = `${EDIT_SYSTEM_PROMPT}\n\n=== TARGET APP TYPE: ${typePreset.label.toUpperCase()} ===\n${typePreset.builderGuidance}`;
+    const agenticEditPromptForType = `${AGENTIC_EDIT_SYSTEM_PROMPT}\n\n=== TARGET APP TYPE: ${typePreset.label.toUpperCase()} ===\n${typePreset.builderGuidance}`;
     const latestUserMessage = [...messages]
       .reverse()
       .find((m) => m.role === "user");
@@ -287,28 +291,46 @@ export async function POST(request: Request) {
             })
           );
 
-          // 2. Read query-aware workspace context (prioritizing files relevant to the user's request)
+          // 2. Determine whether this is a brand-new 3-stage scaffold or an edit/debug turn
+          const initialQuery = latestUserMessage?.content ?? "";
+          const conversationHistory = messages.slice(-8);
+          const isBlankStarter = await isStarterPageStillUnchanged(sandbox);
+          const wantsFullRebuild =
+            /upgrade this app to a flagship wow-factor|rebuild from scratch/i.test(
+              initialQuery
+            );
+          const useScaffoldPipeline =
+            task === "scaffold" && (isBlankStarter || wantsFullRebuild);
+
+          let workspaceContext = "";
+          let compactWorkspaceContext = "";
+          let projectOverview = "";
+
           const ctxStepId = `ctx-${Date.now()}`;
           emitStep({
             id: ctxStepId,
             toolName: "read_context",
-            label:
-              task === "scaffold"
-                ? "Reading full workspace files"
-                : "Scanning workspace for relevant files...",
+            label: useScaffoldPipeline
+              ? "Reading starter workspace files"
+              : "Indexing workspace structure...",
             status: "running",
           });
-          const initialQuery = latestUserMessage?.content ?? "";
-          let [workspaceContext, compactWorkspaceContext] = await Promise.all([
-            buildWorkspaceContext(sandbox, "full", { userQuery: initialQuery }),
-            buildWorkspaceContext(sandbox, "compact", {
-              userQuery: initialQuery,
-            }),
-          ]);
+          if (useScaffoldPipeline) {
+            [workspaceContext, compactWorkspaceContext] = await Promise.all([
+              buildWorkspaceContext(sandbox, "full", { userQuery: initialQuery }),
+              buildWorkspaceContext(sandbox, "compact", {
+                userQuery: initialQuery,
+              }),
+            ]);
+          } else {
+            projectOverview = await buildCompactProjectOverview(sandbox);
+          }
           emitStep({
             id: ctxStepId,
             toolName: "read_context",
-            label: "Loaded relevant workspace context",
+            label: useScaffoldPipeline
+              ? "Loaded workspace context"
+              : "Workspace structure ready for autonomous tools",
             status: "done",
           });
 
@@ -335,6 +357,8 @@ export async function POST(request: Request) {
           let prismaChanged = false;
           let packageJsonChanged = false;
           let needsUiKitFiles = false;
+          let agentVerifiedTscClean = false;
+          let agentSyncedPrisma = false;
           const requestedPackages = new Set<string>();
           let finalSummary = "";
           const writtenFilePaths = new Set<string>();
@@ -511,16 +535,8 @@ export async function POST(request: Request) {
 
           // 3. Specialist Code Generation
           // - Only run the 3-stage `scaffold` pipeline on a blank starter app (or explicit WOW rebuild)
-          // - Any edit on an already-built / restored / duplicated app uses fast surgical Edit Harness v2
-          const conversationHistory = messages.slice(-8);
-          const isBlankStarter = await isStarterPageStillUnchanged(sandbox);
-          const wantsFullRebuild =
-            /upgrade this app to a flagship wow-factor|rebuild from scratch/i.test(
-              initialQuery
-            );
-          const useScaffoldPipeline =
-            task === "scaffold" && (isBlankStarter || wantsFullRebuild);
-
+          // - Any edit/debug on an existing/restored/duplicated app runs the Native Multi-Step Tool-Calling Agent
+          //   with automatic seamless fallback to Edit Harness v2 (<appforge_patch>/<appforge_file>).
           if (useScaffoldPipeline) {
             // === STAGE 1/3: ARCHITECT BLUEPRINT ===
             await sandbox.setTimeout(SANDBOX_TIMEOUT_MS).catch(() => {});
@@ -772,107 +788,189 @@ export async function POST(request: Request) {
               ];
             }
           } else {
-            // === EDIT / DEBUG MODE: SURGICAL PATCH + FULL-CONTEXT PASS ===
-            let passMessages = [...conversationHistory];
+            // === EDIT / DEBUG MODE: NATIVE MULTI-STEP TOOL-CALLING AGENT ===
+            // Inspects only the files it needs (grep_search -> read_file -> patch_file/write_file -> run_command tsc)
+            // and automatically falls back to Edit Harness v2 (<appforge_patch>/<appforge_file>) if needed.
+            const agentStepId = `agent-${Date.now()}`;
+            emitStep({
+              id: agentStepId,
+              toolName: "generate_code",
+              label: "Inspecting & editing workspace with Auto (RouteLLM)...",
+              status: "running",
+            });
 
-            for (let pass = 1; pass <= 3; pass++) {
-              await sandbox.setTimeout(SANDBOX_TIMEOUT_MS).catch(() => {});
-              const genStepId = `gen-${pass}-${Date.now()}`;
+            const agentResult = await runToolCallingAgent({
+              sandbox,
+              primary: activeResolved,
+              system: `${agenticEditPromptForType}\n\n=== WORKSPACE OVERVIEW ===\n${projectOverview}`,
+              messages: conversationHistory,
+              images,
+              maxSteps: 14,
+              emitStep,
+              onFileMutated: (filePath, content) => {
+                trackFileEffects(filePath, content);
+              },
+              onFileDeleted: () => {
+                filesChanged = true;
+              },
+              onSwitch: onRouteSwitch(agentStepId),
+            });
+
+            activeResolved = agentResult.resolved;
+            totalInputTokens += agentResult.inputTokens;
+            totalOutputTokens += agentResult.outputTokens;
+            agentVerifiedTscClean = agentResult.lastTscPassed;
+            agentSyncedPrisma = agentResult.lastPrismaSynced;
+
+            // If a model output XML file/patch tags in its text instead of calling write tools, apply them cleanly
+            if (
+              agentResult.ok &&
+              agentResult.text &&
+              (/<appforge_(?:file|patch|delete)\b/i.test(agentResult.text))
+            ) {
+              await applyParsedOutput(agentResult.text);
+              agentVerifiedTscClean = false;
+            } else if (agentResult.ok && agentResult.text) {
+              finalSummary = agentResult.text;
+            }
+
+            const shouldFallbackToXmlHarness =
+              !agentResult.ok ||
+              (!filesChanged &&
+                agentResult.toolCallsCount === 0 &&
+                finalSummary.length < 80);
+
+            if (!shouldFallbackToXmlHarness) {
               emitStep({
-                id: genStepId,
+                id: agentStepId,
                 toolName: "generate_code",
                 label:
-                  pass === 1
-                    ? "Applying update with Auto (RouteLLM)..."
-                    : `Refining update (pass ${pass}) — completing remaining edits...`,
-                status: "running",
+                  agentResult.mutationsCount > 0
+                    ? `Completed autonomous edit (${agentResult.stepsCompleted} step${
+                        agentResult.stepsCompleted === 1 ? "" : "s"
+                      })`
+                    : "Completed codebase inspection with Auto (RouteLLM)",
+                status: "done",
               });
-
-              const genResult = await generateWithFailover({
-                primary: activeResolved,
-                system: `${editPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${workspaceContext}`,
-                compactSystem: `${editPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${compactWorkspaceContext}`,
-                messages: passMessages,
-                images: pass === 1 ? images : undefined,
-                onSwitch: onRouteSwitch(genStepId),
-              });
-
-              activeResolved = genResult.resolved;
-              totalInputTokens += genResult.inputTokens;
-              totalOutputTokens += genResult.outputTokens;
-
+            } else {
+              // Seamless fallback to Edit Harness v2 (<appforge_patch> / <appforge_file>)
               emitStep({
-                id: genStepId,
+                id: agentStepId,
                 toolName: "generate_code",
-                label:
-                  pass === 1
-                    ? "Generated update with Auto (RouteLLM)"
-                    : `Completed continuation pass ${pass}`,
+                label: "Switching to surgical patch mode via Auto (RouteLLM)...",
                 status: "done",
               });
 
-              const parsedOut = await applyParsedOutput(genResult.text);
-              const stillStarterPage = await isStarterPageStillUnchanged(sandbox);
-              const hasFailedPatches = parsedOut.failedPatches.length > 0;
-              const zeroFilesOnThisPass =
-                parsedOut.appliedChanges === 0 && !filesChanged;
-
-              const needsContinuation =
-                genResult.finishReason === "length" ||
-                parsedOut.hasIncompleteTag ||
-                hasFailedPatches ||
-                zeroFilesOnThisPass ||
-                (filesChanged && stillStarterPage);
-
-              if (!needsContinuation || pass === 3) {
-                break;
-              }
-
-              const retryFocusFiles = [
-                ...parsedOut.failedPatches.map((p) => p.path),
-                ...(parsedOut.incompletePath ? [parsedOut.incompletePath] : []),
-              ];
               [workspaceContext, compactWorkspaceContext] = await Promise.all([
                 buildWorkspaceContext(sandbox, "full", {
                   userQuery: initialQuery,
-                  focusFiles: retryFocusFiles,
                 }),
                 buildWorkspaceContext(sandbox, "compact", {
                   userQuery: initialQuery,
-                  focusFiles: retryFocusFiles,
                 }),
               ]);
-              const writtenList = Array.from(writtenFilePaths).join(", ");
-              const missingHint = parsedOut.incompletePath
-                ? `File \`${parsedOut.incompletePath}\` was cut off mid-output.`
-                : "";
-              const patchFailHint = hasFailedPatches
-                ? `These patches did not match the exact existing text:\n${parsedOut.failedPatches
-                    .map(
-                      (p) =>
-                        `- \`${p.path}\` (search did not match: ${p.failedSearch.slice(0, 120)}) — inspect the exact file content in the updated workspace snapshot and either re-emit an exact \`<appforge_patch>\` or output the complete \`<appforge_file path="${p.path}">\`.`
-                    )
-                    .join("\n")}`
-                : "";
-              const zeroFileHint = zeroFilesOnThisPass
-                ? "CRITICAL: Your previous response changed ZERO files! Wrap edits in `<appforge_patch path=\"...\">` (SEARCH/REPLACE) or `<appforge_file path=\"...\">...</appforge_file>`."
-                : "";
-              const pageHint = stillStarterPage
-                ? "`src/app/page.tsx` is still the starter splash page — write `src/app/page.tsx` now!"
-                : "";
 
-              passMessages = [
-                ...conversationHistory,
-                {
-                  role: "user",
-                  content: `You already updated these files: ${writtenList || "none"}.
+              let passMessages = [...conversationHistory];
+
+              for (let pass = 1; pass <= 3; pass++) {
+                await sandbox.setTimeout(SANDBOX_TIMEOUT_MS).catch(() => {});
+                const genStepId = `gen-${pass}-${Date.now()}`;
+                emitStep({
+                  id: genStepId,
+                  toolName: "generate_code",
+                  label:
+                    pass === 1
+                      ? "Applying update with Auto (RouteLLM)..."
+                      : `Refining update (pass ${pass}) — completing remaining edits...`,
+                  status: "running",
+                });
+
+                const genResult = await generateWithFailover({
+                  primary: activeResolved,
+                  system: `${editPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${workspaceContext}`,
+                  compactSystem: `${editPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${compactWorkspaceContext}`,
+                  messages: passMessages,
+                  images: pass === 1 ? images : undefined,
+                  onSwitch: onRouteSwitch(genStepId),
+                });
+
+                activeResolved = genResult.resolved;
+                totalInputTokens += genResult.inputTokens;
+                totalOutputTokens += genResult.outputTokens;
+
+                emitStep({
+                  id: genStepId,
+                  toolName: "generate_code",
+                  label:
+                    pass === 1
+                      ? "Generated update with Auto (RouteLLM)"
+                      : `Completed continuation pass ${pass}`,
+                  status: "done",
+                });
+
+                const parsedOut = await applyParsedOutput(genResult.text);
+                const stillStarterPage = await isStarterPageStillUnchanged(sandbox);
+                const hasFailedPatches = parsedOut.failedPatches.length > 0;
+                const zeroFilesOnThisPass =
+                  parsedOut.appliedChanges === 0 && !filesChanged;
+
+                const needsContinuation =
+                  genResult.finishReason === "length" ||
+                  parsedOut.hasIncompleteTag ||
+                  hasFailedPatches ||
+                  zeroFilesOnThisPass ||
+                  (filesChanged && stillStarterPage);
+
+                if (!needsContinuation || pass === 3) {
+                  break;
+                }
+
+                const retryFocusFiles = [
+                  ...parsedOut.failedPatches.map((p) => p.path),
+                  ...(parsedOut.incompletePath ? [parsedOut.incompletePath] : []),
+                ];
+                [workspaceContext, compactWorkspaceContext] = await Promise.all([
+                  buildWorkspaceContext(sandbox, "full", {
+                    userQuery: initialQuery,
+                    focusFiles: retryFocusFiles,
+                  }),
+                  buildWorkspaceContext(sandbox, "compact", {
+                    userQuery: initialQuery,
+                    focusFiles: retryFocusFiles,
+                  }),
+                ]);
+                const writtenList = Array.from(writtenFilePaths).join(", ");
+                const missingHint = parsedOut.incompletePath
+                  ? `File \`${parsedOut.incompletePath}\` was cut off mid-output.`
+                  : "";
+                const patchFailHint = hasFailedPatches
+                  ? `These patches did not match the exact existing text:\n${parsedOut.failedPatches
+                      .map(
+                        (p) =>
+                          `- \`${p.path}\` (search did not match: ${p.failedSearch.slice(0, 120)}) — inspect the exact file content in the updated workspace snapshot and either re-emit an exact \`<appforge_patch>\` or output the complete \`<appforge_file path="${p.path}">\`.`
+                      )
+                      .join("\n")}`
+                  : "";
+                const zeroFileHint = zeroFilesOnThisPass
+                  ? "CRITICAL: Your previous response changed ZERO files! Wrap edits in `<appforge_patch path=\"...\">` (SEARCH/REPLACE) or `<appforge_file path=\"...\">...</appforge_file>`."
+                  : "";
+                const pageHint = stillStarterPage
+                  ? "`src/app/page.tsx` is still the starter splash page — write `src/app/page.tsx` now!"
+                  : "";
+
+                passMessages = [
+                  ...conversationHistory,
+                  {
+                    role: "user",
+                    content: `You already updated these files: ${writtenList || "none"}.
 ${zeroFileHint}
 ${patchFailHint}
 ${missingHint}
 ${pageHint}
 Output ONLY the remaining/updated \`<appforge_patch>\` or \`<appforge_file>\` blocks plus a brief 2-sentence summary.`,
-                },
-              ];
+                  },
+                ];
+              }
             }
           }
 
@@ -904,8 +1002,11 @@ Output ONLY the remaining/updated \`<appforge_patch>\` or \`<appforge_file>\` bl
               }
             }
 
+            let installedExtraPackages = false;
+
             // Install dependencies if package.json was explicitly edited
             if (packageJsonChanged) {
+              installedExtraPackages = true;
               const pkgInstallId = `pkg-install-${Date.now()}`;
               emitStep({
                 id: pkgInstallId,
@@ -944,6 +1045,7 @@ Output ONLY the remaining/updated \`<appforge_patch>\` or \`<appforge_file>\` bl
               }
 
               if (missingSpecs.length > 0) {
+                installedExtraPackages = true;
                 const uniqueSpecs = Array.from(new Set(missingSpecs));
                 const installId = `install-pkgs-${Date.now()}`;
                 emitStep({
@@ -975,7 +1077,12 @@ Output ONLY the remaining/updated \`<appforge_patch>\` or \`<appforge_file>\` bl
               }
             }
 
-            for (let attempt = 1; attempt <= 3; attempt++) {
+            const skipRedundantTsc =
+              agentVerifiedTscClean &&
+              !installedExtraPackages &&
+              (!prismaChanged || agentSyncedPrisma);
+
+            for (let attempt = 1; attempt <= (skipRedundantTsc ? 0 : 3); attempt++) {
               await sandbox.setTimeout(SANDBOX_TIMEOUT_MS).catch(() => {});
 
               const verifyId = `verify-${attempt}-${Date.now()}`;
@@ -1147,28 +1254,32 @@ Output ONLY the remaining/updated \`<appforge_patch>\` or \`<appforge_file>\` bl
               }
             }
 
-            // Live runtime smoke-check on "/" + primary GET /api/* routes (also triggers auto-seed!)
-            let { rootCode: httpCode, apiFailure } = await runLiveSmokeProbe(sandbox);
+            // Live runtime smoke-check on "/" (status + rendered HTML check) + primary GET /api/* routes (also triggers auto-seed!)
+            let { rootCode: httpCode, apiFailure, htmlFailure } =
+              await runLiveSmokeProbe(sandbox);
 
-            // Automatic live runtime HTTP 500 self-heal pass
-            if (httpCode.startsWith("5") || apiFailure) {
+            // Automatic live runtime HTTP 500 / API error / rendered Next.js error page self-heal pass
+            if (httpCode.startsWith("5") || apiFailure || htmlFailure) {
               const rtFixId = `rt-fix-${Date.now()}`;
               emitStep({
                 id: rtFixId,
                 toolName: "auto_fix",
-                label: "Auto-fixing live runtime error...",
+                label: htmlFailure
+                  ? "Auto-fixing rendered page error..."
+                  : "Auto-fixing live runtime error...",
                 status: "running",
+                detail: htmlFailure || apiFailure || undefined,
               });
 
               const recentLogs = (await readDevLogs(sandbox)).slice(-45).join("\n");
               const rtFocusFiles = extractMentionedFilePaths(recentLogs);
               const [updatedContext, updatedCompactContext] = await Promise.all([
                 buildWorkspaceContext(sandbox, "full", {
-                  userQuery: recentLogs,
+                  userQuery: `${htmlFailure || apiFailure || ""}\n${recentLogs}`,
                   focusFiles: rtFocusFiles,
                 }),
                 buildWorkspaceContext(sandbox, "compact", {
-                  userQuery: recentLogs,
+                  userQuery: `${htmlFailure || apiFailure || ""}\n${recentLogs}`,
                   focusFiles: rtFocusFiles,
                 }),
               ]);
@@ -1180,8 +1291,8 @@ Output ONLY the remaining/updated \`<appforge_patch>\` or \`<appforge_file>\` bl
                   ...conversationHistory,
                   {
                     role: "user",
-                    content: `The app compiled with TypeScript, but live smoke-testing hit a runtime error (${
-                      apiFailure || `GET / returned HTTP ${httpCode}`
+                    content: `The app compiled with TypeScript, but live smoke-testing detected a runtime/rendering error (${
+                      apiFailure || htmlFailure || `GET / returned HTTP ${httpCode}`
                     }).\n\nRecent Next.js server logs:\n${truncate(recentLogs, 2800)}\n\nFix the root cause surgically and output ONLY the corrected \`<appforge_patch>\` or \`<appforge_file>\` blocks.`,
                   },
                 ],
@@ -1204,28 +1315,33 @@ Output ONLY the remaining/updated \`<appforge_patch>\` or \`<appforge_file>\` bl
               const recheck = await runLiveSmokeProbe(sandbox);
               httpCode = recheck.rootCode;
               apiFailure = recheck.apiFailure;
+              htmlFailure = recheck.htmlFailure;
 
+              const healthyNow =
+                httpCode === "200" && !apiFailure && !htmlFailure;
               emitStep({
                 id: rtFixId,
                 toolName: "auto_fix",
-                label:
-                  httpCode === "200" && !apiFailure
-                    ? "Runtime error fixed & verified (HTTP 200)"
-                    : "Applied runtime auto-fix pass",
-                status: httpCode === "200" && !apiFailure ? "done" : "error",
+                label: healthyNow
+                  ? "Runtime error fixed & verified (HTTP 200)"
+                  : "Applied runtime auto-fix pass",
+                status: healthyNow ? "done" : "error",
               });
             }
 
+            const previewHealthy =
+              httpCode === "200" && !apiFailure && !htmlFailure;
             emitStep({
               id: restartId,
               toolName: "restart_server",
-              label:
-                httpCode === "200" && !apiFailure
-                  ? "Live preview & API routes verified (HTTP 200)"
-                  : apiFailure
-                    ? `Preview up, API check: ${apiFailure}`
+              label: previewHealthy
+                ? "Live preview, HTML & API routes verified (HTTP 200)"
+                : apiFailure
+                  ? `Preview up, API check: ${apiFailure}`
+                  : htmlFailure
+                    ? `Preview warning: ${htmlFailure}`
                     : `Live preview responded with HTTP ${httpCode}`,
-              status: httpCode === "200" && !apiFailure ? "done" : "error",
+              status: previewHealthy ? "done" : "error",
             });
 
             commitHash = await commitCheckpoint(

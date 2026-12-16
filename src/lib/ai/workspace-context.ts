@@ -206,6 +206,34 @@ export async function buildWorkspaceContext(
   return blocks.join("\n\n");
 }
 
+/**
+ * Lightweight project overview for the native tool-calling coding agent:
+ * lists all workspace files plus prisma/schema.prisma and package.json (~2-4 KB)
+ * so the agent can immediately use grep_search and read_file on only what it needs.
+ */
+export async function buildCompactProjectOverview(
+  sandbox: Sandbox
+): Promise<string> {
+  const files = await listAppFiles(sandbox);
+  const blocks: string[] = [
+    `Workspace files in /home/user/app (${files.length} files):\n${files
+      .map((f) => `- ${f}`)
+      .join("\n")}`,
+  ];
+
+  for (const keyFile of ["prisma/schema.prisma", "package.json"]) {
+    if (!files.includes(keyFile)) continue;
+    try {
+      const content = await readAppFile(sandbox, keyFile);
+      blocks.push(`--- ${keyFile} ---\n${truncateText(content, 4500)}`);
+    } catch {
+      // Skip unreadable file
+    }
+  }
+
+  return blocks.join("\n\n");
+}
+
 export async function isStarterPageStillUnchanged(
   sandbox: Sandbox
 ): Promise<boolean> {
@@ -283,11 +311,13 @@ export async function assessMvpRichness(sandbox: Sandbox): Promise<{
 }
 
 /**
- * Live runtime smoke-check on "/" + primary top-level GET /api/* routes (also triggers auto-seed).
+ * Live runtime smoke-check on "/" + primary top-level GET /api/* routes (also triggers auto-seed)
+ * PLUS rendered-HTML inspection for Next.js runtime/hydration/compile error pages served with HTTP 200.
  */
 export async function runLiveSmokeProbe(sandbox: Sandbox): Promise<{
   rootCode: string;
   apiFailure: string | null;
+  htmlFailure: string | null;
 }> {
   const allNow = await listAppFiles(sandbox);
   const topApiPaths = allNow
@@ -310,6 +340,54 @@ export async function runLiveSmokeProbe(sandbox: Sandbox): Promise<{
   );
   const rootCode = rootSmoke.stdout.trim().split(/\r?\n/).pop() || "000";
 
+  let htmlFailure: string | null = null;
+  if (rootCode === "200") {
+    const htmlCheckPy = `
+import os, re, json
+p = "/tmp/smoke.html"
+if not os.path.exists(p):
+    print(json.dumps({"err": None}))
+else:
+    raw = open(p, "r", encoding="utf-8", errors="ignore").read()
+    markers = [
+        ("__next_error__", "Next.js rendered an error boundary (__next_error__)"),
+        ("NEXT_HTTP_ERROR_FALLBACK", "Next.js rendered an HTTP error fallback"),
+        ("Application error: a client-side exception", "Client-side application exception rendered"),
+        ("Unhandled Runtime Error", "Unhandled Runtime Error rendered on /"),
+        ("Module not found:", "Next.js build error: Module not found"),
+        ("Failed to compile", "Next.js failed to compile /"),
+    ]
+    found = None
+    for needle, msg in markers:
+        if needle in raw:
+            found = msg
+            break
+    if not found:
+        stripped = re.sub(r"<script[\\s\\S]*?</script>", " ", raw, flags=re.I)
+        stripped = re.sub(r"<style[\\s\\S]*?</style>", " ", stripped, flags=re.I)
+        text = re.sub(r"<[^>]+>", " ", stripped)
+        text = re.sub(r"\\s+", " ", text).strip()
+        has_rich_tag = bool(re.search(r"<(canvas|svg|input|button|form)\\b", raw, re.I))
+        if len(text) < 20 and not has_rich_tag:
+            found = "Root page rendered an empty/blank body"
+    print(json.dumps({"err": found}))
+`.trim();
+
+    const htmlRes = await safeRunCommand(
+      sandbox,
+      `python3 - <<'PY'\n${htmlCheckPy}\nPY`,
+      { cwd: "/home/user", timeoutMs: 8_000 }
+    );
+    if (htmlRes.exitCode === 0 && htmlRes.stdout.trim()) {
+      try {
+        const parsed = JSON.parse(htmlRes.stdout.trim()) as { err?: string | null };
+        if (parsed.err) htmlFailure = parsed.err;
+      } catch {
+        // Ignore parse failures
+      }
+    }
+  }
+
   let apiFailure: string | null = null;
   for (const apiPath of topApiPaths) {
     const apiRes = await safeRunCommand(
@@ -324,5 +402,5 @@ export async function runLiveSmokeProbe(sandbox: Sandbox): Promise<{
     }
   }
 
-  return { rootCode, apiFailure };
+  return { rootCode, apiFailure, htmlFailure };
 }
