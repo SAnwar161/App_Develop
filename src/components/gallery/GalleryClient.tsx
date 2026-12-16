@@ -4,16 +4,21 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
+  Activity,
   CheckCircle2,
   CreditCard,
   DollarSign,
   ExternalLink,
+  Eye,
   GitFork,
+  HeartPulse,
   Loader2,
+  MessageSquare,
   PackageCheck,
   Search,
   ShoppingBag,
   Sparkles,
+  Star,
   Store,
   TrendingUp,
 } from "lucide-react";
@@ -61,6 +66,16 @@ function formatUsd(cents: number): string {
   return Number.isInteger(dollars) ? `$${dollars}` : `$${dollars.toFixed(2)}`;
 }
 
+const CARD_GRADIENTS: Record<AppBuildType, string> = {
+  "web-app": "from-indigo-600/35 via-sky-500/20 to-surface",
+  "mobile-app": "from-fuchsia-600/35 via-indigo-500/20 to-surface",
+  "ai-agent": "from-emerald-600/35 via-teal-500/20 to-surface",
+  "saas-app": "from-violet-600/35 via-indigo-500/20 to-surface",
+  dashboard: "from-cyan-600/35 via-blue-500/20 to-surface",
+  "landing-page": "from-amber-500/35 via-rose-500/20 to-surface",
+  "game-2d-3d": "from-rose-600/35 via-purple-500/20 to-surface",
+};
+
 export function GalleryClient() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -90,6 +105,7 @@ export function GalleryClient() {
 
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [checkingHealthId, setCheckingHealthId] = useState<string | null>(null);
   const [connectBusy, setConnectBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -283,6 +299,27 @@ export function GalleryClient() {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Clone failed.");
       setBusyId(null);
+    }
+  }
+
+  async function handleCheckListingHealth(listingId: string) {
+    if (checkingHealthId) return;
+    setCheckingHealthId(listingId);
+    setError(null);
+    try {
+      const res = await fetch(
+        `/api/marketplace/${encodeURIComponent(listingId)}/health`,
+        { method: "POST" }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Health check failed.");
+      }
+      await loadAll(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Health check failed.");
+    } finally {
+      setCheckingHealthId(null);
     }
   }
 
@@ -517,76 +554,140 @@ export function GalleryClient() {
                 const alreadyPurchased = Boolean(
                   listing.purchasedClonedProjectId
                 );
+                const cardGrad =
+                  CARD_GRADIENTS[listing.appType] ?? CARD_GRADIENTS["web-app"];
+                const healthColor =
+                  listing.healthStatus === "healthy"
+                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                    : listing.healthStatus === "degraded"
+                      ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
+                      : listing.healthStatus === "unhealthy"
+                        ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
+                        : "border-slate-600/40 bg-black/30 text-slate-300";
+                const healthLabel =
+                  listing.healthStatus === "healthy"
+                    ? `Healthy${listing.healthScore > 0 ? ` ${listing.healthScore}%` : ""}`
+                    : listing.healthStatus === "degraded"
+                      ? `Warning${listing.healthScore > 0 ? ` ${listing.healthScore}%` : ""}`
+                      : listing.healthStatus === "unhealthy"
+                        ? "Issue"
+                        : listing.previewUrl
+                          ? "Live Demo"
+                          : "Verified Bundle";
 
                 return (
                   <div
                     key={listing.id}
-                    className={`flex flex-col justify-between rounded-2xl border bg-panel p-5 transition ${
+                    className={`group flex flex-col justify-between overflow-hidden rounded-2xl border bg-panel transition ${
                       isPaid
-                        ? "border-emerald-500/35 hover:border-emerald-400/70"
-                        : "border-border hover:border-indigo-500/50"
+                        ? "border-emerald-500/35 hover:border-emerald-400/70 hover:shadow-lg hover:shadow-emerald-950/30"
+                        : "border-border hover:border-indigo-500/60 hover:shadow-lg hover:shadow-indigo-950/30"
                     }`}
                   >
                     <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="rounded-full border border-indigo-500/30 bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-indigo-200">
-                          {preset.label}
-                        </span>
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                            isPaid
-                              ? "bg-emerald-500/20 text-emerald-300"
-                              : "bg-sky-500/15 text-sky-300"
-                          }`}
-                        >
-                          {isPaid
-                            ? `${formatUsd(listing.priceCents)} One-Time`
-                            : "Free Clone"}
-                        </span>
-                      </div>
-
-                      <h2 className="mt-3 text-sm font-semibold text-white">
-                        {listing.title}
-                      </h2>
-                      <p className="mt-0.5 text-[11px] text-slate-500">
-                        by @{listing.sellerHandle}
-                        {listing.salesCount > 0 &&
-                          ` · ${listing.salesCount} sold`}
-                      </p>
-                      <p className="mt-2 line-clamp-3 text-xs leading-relaxed text-slate-400">
-                        {listing.tagline || listing.description}
-                      </p>
-
-                      {listing.tags.length > 0 && (
-                        <div className="mt-3 flex flex-wrap gap-1">
-                          {listing.tags.slice(0, 4).map((tag) => (
-                            <span
-                              key={tag}
-                              className="rounded-md bg-surface px-1.5 py-0.5 text-[10px] text-slate-400"
-                            >
-                              {tag}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="mt-5 flex items-center justify-between gap-2 border-t border-border/70 pt-3">
-                      <div className="text-[11px] text-slate-500">
-                        {listing.previewUrl ? (
-                          <a
-                            href={listing.previewUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 font-medium text-emerald-400 hover:text-emerald-300"
+                      {/* Visual Showcase Header Strip */}
+                      <Link
+                        href={`/marketplace/${encodeURIComponent(listing.id)}`}
+                        className={`block border-b border-border/60 bg-gradient-to-br ${cardGrad} px-4 py-3.5 transition group-hover:brightness-110`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="rounded-full border border-indigo-400/35 bg-black/30 px-2.5 py-0.5 text-[10px] font-semibold text-indigo-100 backdrop-blur-sm">
+                            {preset.label}
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                              isPaid
+                                ? "bg-emerald-500/25 text-emerald-200"
+                                : "bg-sky-500/25 text-sky-200"
+                            }`}
                           >
-                            Try Live Demo
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
-                        ) : (
-                          <span>Snapshot ready</span>
+                            {isPaid
+                              ? `${formatUsd(listing.priceCents)}`
+                              : "Free"}
+                          </span>
+                        </div>
+
+                        <div className="mt-3 flex items-end justify-between gap-2">
+                          <h2 className="line-clamp-1 text-base font-bold text-white group-hover:text-indigo-200">
+                            {listing.title}
+                          </h2>
+                          <span
+                            className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${healthColor}`}
+                          >
+                            <Activity className="h-2.5 w-2.5" />
+                            {healthLabel}
+                          </span>
+                        </div>
+                      </Link>
+
+                      <div className="p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                          <span>
+                            by{" "}
+                            <strong className="font-medium text-slate-300">
+                              @{listing.sellerHandle}
+                            </strong>
+                          </span>
+                          <div className="flex items-center gap-2.5">
+                            <span
+                              className="inline-flex items-center gap-1 text-amber-300"
+                              title="Average star rating"
+                            >
+                              <Star
+                                className={`h-3 w-3 ${
+                                  listing.averageRating !== null
+                                    ? "fill-amber-400 text-amber-400"
+                                    : "text-slate-600"
+                                }`}
+                              />
+                              {listing.averageRating !== null
+                                ? `${listing.averageRating.toFixed(1)} (${listing.ratingsCount})`
+                                : "New"}
+                            </span>
+                            <span
+                              className="inline-flex items-center gap-1 text-slate-400"
+                              title="Total views"
+                            >
+                              <Eye className="h-3 w-3" />
+                              {listing.viewsCount}
+                            </span>
+                            <span
+                              className="inline-flex items-center gap-1 text-slate-400"
+                              title="Comments & reviews"
+                            >
+                              <MessageSquare className="h-3 w-3" />
+                              {listing.ratingsCount + listing.commentsCount}
+                            </span>
+                          </div>
+                        </div>
+
+                        <p className="mt-2.5 line-clamp-3 text-xs leading-relaxed text-slate-300">
+                          {listing.tagline || listing.description}
+                        </p>
+
+                        {listing.tags.length > 0 && (
+                          <div className="mt-3 flex flex-wrap gap-1">
+                            {listing.tags.slice(0, 4).map((tag) => (
+                              <span
+                                key={tag}
+                                className="rounded-md border border-border/60 bg-surface px-1.5 py-0.5 text-[10px] text-slate-400"
+                              >
+                                #{tag}
+                              </span>
+                            ))}
+                          </div>
                         )}
                       </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 border-t border-border/70 bg-surface/40 px-4 py-3">
+                      <Link
+                        href={`/marketplace/${encodeURIComponent(listing.id)}`}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-indigo-300 transition hover:text-indigo-200"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        View &amp; Reviews
+                      </Link>
 
                       <button
                         type="button"
@@ -614,9 +715,9 @@ export function GalleryClient() {
                         {busy
                           ? "Loading..."
                           : listing.isOwnedByViewer
-                          ? "Manage App"
+                          ? "Manage"
                           : alreadyPurchased
-                          ? "Open My Copy"
+                          ? "Open Copy"
                           : isPaid
                           ? `Buy ${formatUsd(listing.priceCents)}`
                           : "Clone Free"}
@@ -953,12 +1054,33 @@ export function GalleryClient() {
                             {l.salesCount} sold · {l.status}
                           </span>
                         </div>
-                        <Link
-                          href={`/project/${encodeURIComponent(l.projectId)}`}
-                          className="text-indigo-300 hover:text-indigo-200"
-                        >
-                          Open Studio →
-                        </Link>
+                        <div className="flex flex-wrap items-center gap-3">
+                          <button
+                            type="button"
+                            disabled={checkingHealthId !== null}
+                            onClick={() => void handleCheckListingHealth(l.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+                          >
+                            {checkingHealthId === l.id ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <HeartPulse className="h-3 w-3" />
+                            )}
+                            Check Health
+                          </button>
+                          <Link
+                            href={`/marketplace/${encodeURIComponent(l.id)}`}
+                            className="text-slate-300 hover:text-white"
+                          >
+                            Showcase Page →
+                          </Link>
+                          <Link
+                            href={`/project/${encodeURIComponent(l.projectId)}`}
+                            className="text-indigo-300 hover:text-indigo-200"
+                          >
+                            Open Studio →
+                          </Link>
+                        </div>
                       </div>
                     ))}
                   </div>

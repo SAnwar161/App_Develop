@@ -9,6 +9,7 @@ import {
   stripCommonRootFolder,
   type ImportedProjectFile,
 } from "@/lib/marketplace/local-import";
+import { evaluateUploadedBundleHealth } from "@/lib/marketplace/health";
 import {
   APPFORGE_BRIDGE_SCRIPT_CONTENT,
   APPFORGE_BRIDGE_SCRIPT_PATH,
@@ -214,6 +215,13 @@ export async function POST(request: Request) {
     const tarGz = buildTarGzSnapshot(importedFiles);
     const snapshotKey = `${auth.userId}/${createdProject.id}/latest.tar.gz`;
 
+    // Run automatic bundle & live-demo health audit on every uploaded app
+    const healthReport = await evaluateUploadedBundleHealth({
+      files: importedFiles,
+      snapshotBytes: tarGz.length,
+      demoUrl: liveDemoUrl,
+    });
+
     const { error: uploadErr } = await admin.storage
       .from(SNAPSHOT_BUCKET)
       .upload(snapshotKey, tarGz, {
@@ -234,6 +242,16 @@ export async function POST(request: Request) {
       .from("projects")
       .update({
         snapshot_key: snapshotKey,
+        spec_json: {
+          appType,
+          importedFromComputer: true,
+          importedFileCount: importedFiles.length,
+          framework: healthReport.framework,
+          hasPrisma: healthReport.hasPrisma,
+          isPublic: publishToMarketplace && listingType === "free",
+          marketplaceListed: publishToMarketplace,
+          marketplacePriceCents: publishToMarketplace ? priceCents : undefined,
+        },
         updated_at: new Date().toISOString(),
       })
       .eq("id", createdProject.id);
@@ -264,6 +282,18 @@ export async function POST(request: Request) {
         console.warn("Imported project saved, but marketplace publish failed:", listingErr.message);
       } else {
         listingId = listingRow?.id ?? null;
+        if (listingId) {
+          // Persist initial health check report (gracefully no-ops if migration 007 not yet run)
+          await admin
+            .from("marketplace_listings")
+            .update({
+              health_status: healthReport.status,
+              health_score: healthReport.score,
+              health_report_json: healthReport,
+              last_health_check_at: healthReport.checkedAt,
+            })
+            .eq("id", listingId);
+        }
       }
     }
 
@@ -273,6 +303,7 @@ export async function POST(request: Request) {
       listingId,
       fileCount: importedFiles.length,
       snapshotBytes: tarGz.length,
+      healthReport,
     });
   } catch (error) {
     console.error("Local app import error:", error);
