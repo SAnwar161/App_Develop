@@ -55,17 +55,15 @@ export async function POST(request: Request) {
     );
   }
 
-  // If the viewer is the seller, open their own project directly
-  if (listing.seller_id === auth.userId) {
-    return NextResponse.json({
-      ok: true,
-      alreadyOwned: true,
-      clonedProjectId: listing.project_id,
-    });
-  }
-
   // Free listing: clone snapshot directly into buyer's workspace
   if (listing.listing_type === "free" || listing.price_cents <= 0) {
+    if (listing.seller_id === auth.userId) {
+      return NextResponse.json({
+        ok: true,
+        alreadyOwned: true,
+        clonedProjectId: listing.project_id,
+      });
+    }
     const clonedProjectId = await clonePurchasedProjectForBuyer({
       sourceProjectId: listing.project_id,
       buyerId: auth.userId,
@@ -82,6 +80,17 @@ export async function POST(request: Request) {
       freeClone: true,
       clonedProjectId,
     });
+  }
+
+  // Strictly enforce payment on all paid listings ($1+): never bypass checkout to clone/open
+  if (listing.seller_id === auth.userId) {
+    return NextResponse.json(
+      {
+        error:
+          "This is a paid listing — buyers must complete payment before unlocking or cloning source code. Use your Admin Studio link to manage your own source project.",
+      },
+      { status: 400 }
+    );
   }
 
   // Check if buyer already purchased this listing
@@ -119,9 +128,9 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         error:
-          "Stripe Checkout is not configured yet. Add STRIPE_SECRET_KEY to enable paid Marketplace purchases.",
+          "Payment is required to unlock and clone this app. Checkout is currently being finalized by the store admin — please check back soon.",
       },
-      { status: 400 }
+      { status: 402 }
     );
   }
 

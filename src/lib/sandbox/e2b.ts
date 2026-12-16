@@ -140,22 +140,57 @@ async function waitForPort3000(sandbox: Sandbox, maxSeconds = 35): Promise<boole
 export async function startOrRestartDevServer(sandbox: Sandbox): Promise<boolean> {
   await safeRunCommand(
     sandbox,
-    `pkill -f "[n]ext dev" >/dev/null 2>&1 || true; pkill -f "[n]ext-server" >/dev/null 2>&1 || true`,
+    `pkill -f "[n]ext dev" >/dev/null 2>&1 || true; pkill -f "[n]ext-server" >/dev/null 2>&1 || true; pkill -f "[v]ite" >/dev/null 2>&1 || true; pkill -f "http.server 3000" >/dev/null 2>&1 || true`,
     { cwd: APP_DIR, timeoutMs: 15_000 }
   );
 
-  // Use E2B's native background process runner with timeoutMs: 0 so next dev never times out
-  await sandbox.commands.run(
-    `npx next dev -H 0.0.0.0 -p 3000 > ${DEV_LOG_PATH} 2>&1`,
-    {
-      cwd: APP_DIR,
-      background: true,
-      timeoutMs: 0,
-      envs: {
-        NEXT_TELEMETRY_DISABLED: "1",
-      },
-    }
+  // Auto-detect framework so Next.js, Vite, custom Node, and static HTML uploaded apps all preview cleanly
+  const detectRes = await safeRunCommand(
+    sandbox,
+    `node -e '
+      const fs = require("fs");
+      if (fs.existsSync("package.json")) {
+        try {
+          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+          const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+          if (deps.next) { console.log("next"); process.exit(0); }
+          if (deps.vite) { console.log("vite"); process.exit(0); }
+          if (pkg.scripts && pkg.scripts.dev) { console.log("npm-dev"); process.exit(0); }
+          if (pkg.scripts && pkg.scripts.start) { console.log("npm-start"); process.exit(0); }
+        } catch {}
+      }
+      if (fs.existsSync("index.html")) { console.log("static"); process.exit(0); }
+      if (fs.existsSync("public/index.html")) { console.log("static-public"); process.exit(0); }
+      console.log("next");
+    '`,
+    { cwd: APP_DIR, timeoutMs: 10_000 }
   );
+
+  const mode = detectRes.stdout.trim().split(/\r?\n/).pop() || "next";
+  const startCmd =
+    mode === "vite"
+      ? `npx vite --host 0.0.0.0 --port 3000 > ${DEV_LOG_PATH} 2>&1`
+      : mode === "npm-dev"
+        ? `PORT=3000 HOST=0.0.0.0 npm run dev > ${DEV_LOG_PATH} 2>&1`
+        : mode === "npm-start"
+          ? `PORT=3000 HOST=0.0.0.0 npm start > ${DEV_LOG_PATH} 2>&1`
+          : mode === "static"
+            ? `python3 -m http.server 3000 --bind 0.0.0.0 > ${DEV_LOG_PATH} 2>&1`
+            : mode === "static-public"
+              ? `python3 -m http.server 3000 --bind 0.0.0.0 --directory public > ${DEV_LOG_PATH} 2>&1`
+              : `npx next dev -H 0.0.0.0 -p 3000 > ${DEV_LOG_PATH} 2>&1`;
+
+  // Use E2B's native background process runner with timeoutMs: 0 so dev server never times out
+  await sandbox.commands.run(startCmd, {
+    cwd: APP_DIR,
+    background: true,
+    timeoutMs: 0,
+    envs: {
+      NEXT_TELEMETRY_DISABLED: "1",
+      PORT: "3000",
+      HOST: "0.0.0.0",
+    },
+  });
 
   return waitForPort3000(sandbox, 35);
 }

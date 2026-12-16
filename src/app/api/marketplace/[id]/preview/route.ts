@@ -1,0 +1,147 @@
+import { NextResponse } from "next/server";
+import { UUID_REGEX } from "@/lib/auth/api-guard";
+import { getOrCreateSandbox, isE2BConfigured } from "@/lib/sandbox/e2b";
+import { createAdminSupabaseClient } from "@/lib/supabase/admin";
+
+export const maxDuration = 120;
+
+async function isUrlAlive(url: string): Promise<boolean> {
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      redirect: "follow",
+      signal: AbortSignal.timeout(4500),
+    });
+    return res.status >= 200 && res.status < 500;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Public read-only live preview launcher for any published Marketplace listing.
+ * Returns a live interactive preview URL (permanent deploy URL if available, or a
+ * warm on-demand E2B Cloud Sandbox preview booted from the app's verified snapshot).
+ * Never exposes source files, ZIP downloads, or Studio editing access.
+ */
+export async function POST(
+  _request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const { id } = await context.params;
+  if (!UUID_REGEX.test(id)) {
+    return NextResponse.json({ error: "Invalid listing ID." }, { status: 400 });
+  }
+
+  const admin = createAdminSupabaseClient();
+  if (!admin) {
+    return NextResponse.json(
+      { error: "Supabase service client not configured." },
+      { status: 500 }
+    );
+  }
+
+  const { data: listing } = await admin
+    .from("marketplace_listings")
+    .select("id, project_id, preview_url, status")
+    .eq("id", id)
+    .eq("status", "published")
+    .single();
+
+  if (!listing) {
+    return NextResponse.json(
+      { error: "Published Marketplace app not found." },
+      { status: 404 }
+    );
+  }
+
+  const { data: project } = await admin
+    .from("projects")
+    .select("id, sandbox_id, preview_url, deploy_url, snapshot_key")
+    .eq("id", listing.project_id)
+    .single();
+
+  if (!project) {
+    return NextResponse.json(
+      { error: "Associated app bundle not found." },
+      { status: 404 }
+    );
+  }
+
+  // 1. Prefer a permanent non-E2B live demo / deployed URL immediately
+  const permanentUrl =
+    (listing.preview_url && !listing.preview_url.includes(".e2b.app")
+      ? listing.preview_url
+      : null) ||
+    (project.deploy_url && !project.deploy_url.includes(".e2b.app")
+      ? project.deploy_url
+      : null);
+
+  if (permanentUrl) {
+    return NextResponse.json({
+      ok: true,
+      previewUrl: permanentUrl,
+      ephemeral: false,
+    });
+  }
+
+  // 2. Reuse already-warm E2B preview URL if it is still alive
+  const cachedE2bUrl = project.preview_url || listing.preview_url || null;
+  if (cachedE2bUrl && (await isUrlAlive(cachedE2bUrl))) {
+    return NextResponse.json({
+      ok: true,
+      previewUrl: cachedE2bUrl,
+      ephemeral: true,
+    });
+  }
+
+  // 3. Boot an on-demand read-only E2B demo sandbox from the saved cloud snapshot
+  if (!project.snapshot_key) {
+    return NextResponse.json(
+      { error: "No cloud snapshot available to boot a live preview yet." },
+      { status: 404 }
+    );
+  }
+
+  if (!isE2BConfigured()) {
+    return NextResponse.json(
+      { error: "Live preview sandboxes are not configured on this server." },
+      { status: 503 }
+    );
+  }
+
+  try {
+    const session = await getOrCreateSandbox(
+      project.id,
+      project.sandbox_id ?? null,
+      project.snapshot_key
+    );
+
+    // Cache the warm sandbox_id & preview_url on the project so subsequent visitors load instantly
+    await admin
+      .from("projects")
+      .update({
+        sandbox_id: session.sandboxId,
+        preview_url: session.previewUrl,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", project.id);
+
+    return NextResponse.json({
+      ok: true,
+      previewUrl: session.previewUrl,
+      ephemeral: true,
+    });
+  } catch (err) {
+    console.error("Marketplace live preview boot error:", err);
+    return NextResponse.json(
+      {
+        error:
+          err instanceof Error
+            ? `Could not start live preview: ${err.message}`
+            : "Could not start live preview.",
+      },
+      { status: 500 }
+    );
+  }
+}

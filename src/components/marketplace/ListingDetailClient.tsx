@@ -12,7 +12,6 @@ import {
   Clock,
   Code2,
   Copy,
-  DollarSign,
   ExternalLink,
   Eye,
   FileCode2,
@@ -21,10 +20,12 @@ import {
   HardDrive,
   HeartPulse,
   Loader2,
+  Lock,
   Mail,
   MessageSquare,
   Monitor,
   PackageCheck,
+  Play,
   RefreshCw,
   Send,
   ShieldCheck,
@@ -141,9 +142,13 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Interactive preview state
+  // Interactive preview state (supports permanent demo URLs + on-demand E2B live sandbox previews)
   const [viewport, setViewport] = useState<PreviewViewport>("desktop");
   const [iframeKey, setIframeKey] = useState(0);
+  const [livePreviewUrl, setLivePreviewUrl] = useState<string | null>(null);
+  const [bootingPreview, setBootingPreview] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewRequestedForId, setPreviewRequestedForId] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
 
   // Actions state
@@ -182,6 +187,9 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
         }
         const detail = data.listing as MarketplaceDetailDTO;
         setListing(detail);
+        if (detail.previewUrl && !detail.previewUrl.includes(".e2b.app")) {
+          setLivePreviewUrl(detail.previewUrl);
+        }
         setAuthenticated(Boolean(data.authenticated));
         setIsAdmin(Boolean(data.isAdmin));
         if (detail.viewerExistingStarReview) {
@@ -213,6 +221,44 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
     void loadDetail(shouldTrack);
   }, [listingId, loadDetail]);
 
+  const launchLivePreview = useCallback(async (targetId: string) => {
+    setBootingPreview(true);
+    setPreviewError(null);
+    try {
+      const res = await fetch(
+        `/api/marketplace/${encodeURIComponent(targetId)}/preview`,
+        { method: "POST" }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.previewUrl) {
+        throw new Error(data.error || "Could not launch live app preview.");
+      }
+      setLivePreviewUrl(String(data.previewUrl));
+      setIframeKey((k) => k + 1);
+    } catch (err) {
+      setPreviewError(
+        err instanceof Error ? err.message : "Live preview could not start."
+      );
+    } finally {
+      setBootingPreview(false);
+    }
+  }, []);
+
+  // Automatically boot the live interactive preview for uploaded apps when no permanent demo URL exists
+  useEffect(() => {
+    if (!listing) return;
+    if (previewRequestedForId === listing.id) return;
+    if (listing.previewUrl && !listing.previewUrl.includes(".e2b.app")) {
+      setLivePreviewUrl(listing.previewUrl);
+      setPreviewRequestedForId(listing.id);
+      return;
+    }
+    if (listing.hasSnapshot || listing.previewUrl) {
+      setPreviewRequestedForId(listing.id);
+      void launchLivePreview(listing.id);
+    }
+  }, [launchLivePreview, listing, previewRequestedForId]);
+
   const filteredFeed = useMemo(() => {
     if (!listing) return [];
     if (feedFilter === "reviews") {
@@ -226,14 +272,15 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
 
   async function handleBuyOrOpen() {
     if (!listing || buying) return;
-    if (listing.isOwnedByViewer) {
-      router.push(`/project/${encodeURIComponent(listing.projectId)}`);
-      return;
-    }
+    const paid = listing.priceCents > 0;
     if (listing.purchasedClonedProjectId) {
       router.push(
         `/project/${encodeURIComponent(listing.purchasedClonedProjectId)}`
       );
+      return;
+    }
+    if (!paid && listing.isOwnedByViewer) {
+      router.push(`/project/${encodeURIComponent(listing.projectId)}`);
       return;
     }
     setBuying(true);
@@ -250,7 +297,7 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
         return;
       }
       if (!res.ok) {
-        throw new Error(data.error || "Unable to open or purchase this app.");
+        throw new Error(data.error || "Payment is required to unlock and clone this app.");
       }
       if (data.url) {
         window.location.href = data.url;
@@ -576,71 +623,117 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface/80 px-4 py-2.5">
               <div className="flex items-center gap-2 text-xs font-semibold text-white">
                 <Globe className="h-4 w-4 text-emerald-400" />
-                {listing.previewUrl
-                  ? "Interactive Live Preview"
-                  : "App Architecture Showcase"}
+                Interactive Live App Preview
+                {livePreviewUrl && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    Live
+                  </span>
+                )}
               </div>
 
-              {listing.previewUrl && (
-                <div className="flex items-center gap-1.5">
-                  {(
-                    [
-                      { id: "desktop", icon: Monitor, label: "Desktop" },
-                      { id: "tablet", icon: Tablet, label: "Tablet" },
-                      { id: "mobile", icon: Smartphone, label: "Mobile" },
-                    ] as const
-                  ).map((vp) => (
+              <div className="flex items-center gap-1.5">
+                {livePreviewUrl && (
+                  <>
+                    {(
+                      [
+                        { id: "desktop", icon: Monitor, label: "Desktop" },
+                        { id: "tablet", icon: Tablet, label: "Tablet" },
+                        { id: "mobile", icon: Smartphone, label: "Mobile" },
+                      ] as const
+                    ).map((vp) => (
+                      <button
+                        key={vp.id}
+                        type="button"
+                        onClick={() => setViewport(vp.id)}
+                        className={`rounded-md p-1.5 transition ${
+                          viewport === vp.id
+                            ? "bg-indigo-600 text-white"
+                            : "text-slate-400 hover:bg-panel hover:text-white"
+                        }`}
+                        title={`${vp.label} preview`}
+                      >
+                        <vp.icon className="h-3.5 w-3.5" />
+                      </button>
+                    ))}
                     <button
-                      key={vp.id}
                       type="button"
-                      onClick={() => setViewport(vp.id)}
-                      className={`rounded-md p-1.5 transition ${
-                        viewport === vp.id
-                          ? "bg-indigo-600 text-white"
-                          : "text-slate-400 hover:bg-panel hover:text-white"
-                      }`}
-                      title={`${vp.label} preview`}
+                      onClick={() => setIframeKey((k) => k + 1)}
+                      className="rounded-md p-1.5 text-slate-400 hover:bg-panel hover:text-white"
+                      title="Reload preview"
                     >
-                      <vp.icon className="h-3.5 w-3.5" />
+                      <RefreshCw className="h-3.5 w-3.5" />
                     </button>
-                  ))}
+                    <a
+                      href={livePreviewUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20"
+                    >
+                      Open Fullscreen
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </>
+                )}
+                {!livePreviewUrl && !bootingPreview && listing.hasSnapshot && (
                   <button
                     type="button"
-                    onClick={() => setIframeKey((k) => k + 1)}
-                    className="rounded-md p-1.5 text-slate-400 hover:bg-panel hover:text-white"
-                    title="Reload preview"
+                    onClick={() => void launchLivePreview(listing.id)}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
                   >
-                    <RefreshCw className="h-3.5 w-3.5" />
+                    <Play className="h-3 w-3" />
+                    Launch Live View
                   </button>
-                  <a
-                    href={listing.previewUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20"
-                  >
-                    Open Fullscreen
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
-                </div>
-              )}
+                )}
+              </div>
             </div>
 
-            {listing.previewUrl ? (
+            {livePreviewUrl ? (
               <div className="bg-canvas/70 p-3">
                 <div
                   className={`mx-auto overflow-hidden rounded-xl border border-border bg-white shadow-2xl transition-all ${viewportWidthClass}`}
                 >
                   <iframe
                     key={iframeKey}
-                    src={listing.previewUrl}
-                    title={`${listing.title} live demo`}
-                    className="h-[460px] w-full bg-white"
+                    src={livePreviewUrl}
+                    title={`${listing.title} live preview`}
+                    className="h-[520px] w-full bg-white"
                     sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
                   />
                 </div>
+                <p className="mt-2 text-center text-[11px] text-slate-500">
+                  Interactive read-only preview — test the app live before{" "}
+                  {isPaid ? `purchasing for ${formatUsd(listing.priceCents)}` : "cloning"}.
+                </p>
+              </div>
+            ) : bootingPreview ? (
+              <div className="flex flex-col items-center justify-center px-6 py-20 text-center">
+                <Loader2 className="h-9 w-9 animate-spin text-indigo-400" />
+                <h3 className="mt-4 text-sm font-semibold text-white">
+                  Booting Live Interactive Preview of {listing.title}...
+                </h3>
+                <p className="mt-1.5 max-w-md text-xs text-slate-400">
+                  Spinning up a secure read-only cloud demo sandbox from the
+                  verified app bundle (~10–25 seconds on first load).
+                </p>
               </div>
             ) : (
               <div className="p-6 sm:p-8">
+                {previewError && (
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+                    <span>{previewError}</span>
+                    {listing.hasSnapshot && (
+                      <button
+                        type="button"
+                        onClick={() => void launchLivePreview(listing.id)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-amber-500/20 px-2.5 py-1 font-semibold text-amber-100 hover:bg-amber-500/30"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        Retry Preview
+                      </button>
+                    )}
+                  </div>
+                )}
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                   <div className="rounded-xl border border-border bg-surface/60 p-4">
                     <Code2 className="h-5 w-5 text-indigo-400" />
@@ -668,18 +761,20 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
                       Live Sandbox
                     </p>
                     <p className="mt-0.5 text-sm font-semibold text-white">
-                      Boots in E2B IDE
+                      Read-Only Cloud Demo
                     </p>
                   </div>
                 </div>
-                <p className="mt-4 text-xs text-slate-400">
-                  No external demo URL attached yet — click{" "}
-                  <strong className="text-slate-200">
-                    {isPaid ? "Buy & Clone" : "Clone Free"}
-                  </strong>{" "}
-                  to boot and customize this complete app immediately inside
-                  your own live E2B Cloud Sandbox.
-                </p>
+                {listing.hasSnapshot && (
+                  <button
+                    type="button"
+                    onClick={() => void launchLivePreview(listing.id)}
+                    className="mt-5 inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    Launch Live Interactive App View
+                  </button>
+                )}
               </div>
             )}
           </section>
@@ -1165,7 +1260,7 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
                 disabled={buying}
                 onClick={() => void handleBuyOrOpen()}
                 className={`mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold text-white transition disabled:opacity-50 ${
-                  listing.isOwnedByViewer || alreadyPurchased
+                  alreadyPurchased
                     ? "bg-indigo-600 hover:bg-indigo-500"
                     : isPaid
                       ? "bg-emerald-600 hover:bg-emerald-500"
@@ -1174,25 +1269,40 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
               >
                 {buying ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
-                ) : listing.isOwnedByViewer ? (
-                  <Store className="h-4 w-4" />
                 ) : alreadyPurchased ? (
                   <PackageCheck className="h-4 w-4" />
                 ) : isPaid ? (
-                  <DollarSign className="h-4 w-4" />
+                  <Lock className="h-4 w-4" />
                 ) : (
                   <GitFork className="h-4 w-4" />
                 )}
                 {buying
-                  ? "Preparing..."
-                  : listing.isOwnedByViewer
-                    ? "Open & Manage App"
-                    : alreadyPurchased
-                      ? "Open My Cloned Copy"
-                      : isPaid
-                        ? `Buy Now for ${formatUsd(listing.priceCents)}`
-                        : "Clone Free into Studio"}
+                  ? "Preparing Checkout..."
+                  : alreadyPurchased
+                    ? "Open My Purchased Copy"
+                    : isPaid
+                      ? `Pay ${formatUsd(listing.priceCents)} to Unlock & Clone`
+                      : "Clone Free into Studio"}
               </button>
+
+              {isPaid && !alreadyPurchased && (
+                <p className="mt-2 flex items-center justify-center gap-1.5 text-center text-[11px] text-amber-300/90">
+                  <Lock className="h-3 w-3 shrink-0" />
+                  Payment required — source code &amp; cloning are locked until paid.
+                </p>
+              )}
+
+              {(listing.isOwnedByViewer || isAdmin) && (
+                <div className="mt-3 border-t border-border/70 pt-3 text-center">
+                  <Link
+                    href={`/project/${encodeURIComponent(listing.projectId)}`}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-300 hover:text-indigo-200"
+                  >
+                    <Store className="h-3 w-3" />
+                    Admin Only: Edit Source in Studio →
+                  </Link>
+                </div>
+              )}
 
               <ul className="mt-5 space-y-2.5 border-t border-border pt-4 text-xs text-slate-300">
                 {[

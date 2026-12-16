@@ -78,9 +78,16 @@ export async function restoreProjectSnapshot(
   const arrayBuffer = await data.arrayBuffer();
   await sandbox.files.write(SNAPSHOT_TMP_ARCHIVE, arrayBuffer);
 
-  // Extract snapshot over /home/user/app, install any missing packages from package.json,
-  // and sync Prisma client & SQLite DB if prisma/schema.prisma exists.
+  // Extract snapshot over /home/user/app, clean starter src/app if snapshot uses root app/ or static index.html,
+  // install any missing packages from package.json, and sync Prisma if prisma/schema.prisma exists.
   const restoreCmd = `
+LIST=$(tar -tzf ${SNAPSHOT_TMP_ARCHIVE} 2>/dev/null || true)
+if echo "$LIST" | grep -qE '^(\\./)?app/page\\.(tsx|jsx|ts|js)$' && ! echo "$LIST" | grep -qE '^(\\./)?src/app/page\\.(tsx|jsx|ts|js)$'; then
+  rm -rf ${APP_DIR}/src/app
+fi
+if echo "$LIST" | grep -qE '^(\\./)?index\\.html$' && ! echo "$LIST" | grep -qE '^(\\./)?src/app/page\\.(tsx|jsx|ts|js)$'; then
+  rm -rf ${APP_DIR}/src/app ${APP_DIR}/package.json
+fi
 tar -xzf ${SNAPSHOT_TMP_ARCHIVE} -C ${APP_DIR} && rm -f ${SNAPSHOT_TMP_ARCHIVE} && cd ${APP_DIR}
 if [ -f package.json ]; then
   node -e '

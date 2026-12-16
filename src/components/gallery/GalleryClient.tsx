@@ -13,6 +13,7 @@ import {
   GitFork,
   HeartPulse,
   Loader2,
+  Lock,
   MessageSquare,
   PackageCheck,
   Search,
@@ -193,14 +194,14 @@ export function GalleryClient() {
 
   async function handleBuyOrOpenListing(listing: MarketplaceListingDTO) {
     if (busyId) return;
-    if (listing.isOwnedByViewer) {
-      router.push(`/project/${encodeURIComponent(listing.projectId)}`);
-      return;
-    }
     if (listing.purchasedClonedProjectId) {
       router.push(
         `/project/${encodeURIComponent(listing.purchasedClonedProjectId)}`
       );
+      return;
+    }
+    if (listing.priceCents <= 0 && listing.isOwnedByViewer) {
+      router.push(`/project/${encodeURIComponent(listing.projectId)}`);
       return;
     }
 
@@ -686,7 +687,7 @@ export function GalleryClient() {
                         className="inline-flex items-center gap-1 text-xs font-medium text-indigo-300 transition hover:text-indigo-200"
                       >
                         <Eye className="h-3.5 w-3.5" />
-                        View &amp; Reviews
+                        Live View &amp; Reviews
                       </Link>
 
                       <button
@@ -694,7 +695,7 @@ export function GalleryClient() {
                         disabled={busyId !== null}
                         onClick={() => void handleBuyOrOpenListing(listing)}
                         className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition disabled:opacity-50 ${
-                          listing.isOwnedByViewer || alreadyPurchased
+                          alreadyPurchased
                             ? "bg-indigo-600 hover:bg-indigo-500"
                             : isPaid
                             ? "bg-emerald-600 hover:bg-emerald-500"
@@ -703,19 +704,15 @@ export function GalleryClient() {
                       >
                         {busy ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : listing.isOwnedByViewer ? (
-                          <Store className="h-3.5 w-3.5" />
                         ) : alreadyPurchased ? (
                           <PackageCheck className="h-3.5 w-3.5" />
                         ) : isPaid ? (
-                          <DollarSign className="h-3.5 w-3.5" />
+                          <Lock className="h-3.5 w-3.5" />
                         ) : (
                           <GitFork className="h-3.5 w-3.5" />
                         )}
                         {busy
                           ? "Loading..."
-                          : listing.isOwnedByViewer
-                          ? "Manage"
                           : alreadyPurchased
                           ? "Open Copy"
                           : isPaid

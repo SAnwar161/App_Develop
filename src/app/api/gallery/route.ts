@@ -97,10 +97,28 @@ export async function POST(request: Request) {
       ? name.slice(0, 120)
       : `${name} (Remix)`.slice(0, 120);
 
-    // Best-effort increment remixCount on the source community project
+    // Block free remixing of any paid Marketplace app + increment remixCount on free community projects
     if (sourceProjectId && UUID_REGEX.test(sourceProjectId)) {
       const admin = createAdminSupabaseClient();
       if (admin) {
+        const { data: paidListing } = await admin
+          .from("marketplace_listings")
+          .select("id, price_cents, listing_type")
+          .eq("project_id", sourceProjectId)
+          .eq("status", "published")
+          .gt("price_cents", 0)
+          .maybeSingle();
+
+        if (paidListing && paidListing.listing_type !== "free") {
+          return NextResponse.json(
+            {
+              error:
+                "This is a paid Marketplace app. Purchase it on the Marketplace page to unlock and clone.",
+            },
+            { status: 402 }
+          );
+        }
+
         const { data: src } = await admin
           .from("projects")
           .select("spec_json")
