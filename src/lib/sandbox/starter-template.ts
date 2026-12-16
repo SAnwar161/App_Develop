@@ -7,19 +7,19 @@ export const APPFORGE_BRIDGE_SCRIPT_PATH = "public/__appforge-bridge.js";
 
 export const APPFORGE_BRIDGE_SCRIPT_CONTENT = `(function () {
   if (typeof window === "undefined" || window.parent === window) return;
-  if (window.__appforgeBridgeVersion === 2) return;
+  if (window.__appforgeBridgeVersion === 3) return;
   window.__appforgeBridgeActive = true;
-  window.__appforgeBridgeVersion = 2;
+  window.__appforgeBridgeVersion = 3;
 
   var lastKey = "";
   var lastSentAt = 0;
 
   function sendError(kind, summary, details, status) {
     try {
-      var cleanSummary = String(summary || "Client runtime error").slice(0, 160);
+      var cleanSummary = String(summary || "Client runtime error").slice(0, 180);
       var key = kind + ":" + cleanSummary.slice(0, 80);
       var now = Date.now();
-      if (key === lastKey && now - lastSentAt < 3000) return;
+      if (key === lastKey && now - lastSentAt < 3500) return;
       lastKey = key;
       lastSentAt = now;
 
@@ -28,14 +28,57 @@ export const APPFORGE_BRIDGE_SCRIPT_CONTENT = `(function () {
           source: "appforge-preview-error",
           kind: kind,
           summary: cleanSummary,
-          details: String(details || cleanSummary).slice(0, 2000),
+          details: String(details || cleanSummary).slice(0, 2200),
           httpStatus: typeof status === "number" ? status : 0,
-          fingerprint: "client:" + key,
+          fingerprint: kind + ":" + key,
           href: window.location.href,
         },
         "*"
       );
     } catch (_) {}
+  }
+
+  function formatConsoleArg(arg) {
+    if (arg == null) return "";
+    if (typeof arg === "string") return arg;
+    if (arg instanceof Error) return arg.stack || arg.message || String(arg);
+    try {
+      return JSON.stringify(arg);
+    } catch (_) {
+      return String(arg);
+    }
+  }
+
+  var origConsoleError = console.error;
+  if (typeof origConsoleError === "function") {
+    console.error = function () {
+      try {
+        var parts = [];
+        for (var i = 0; i < arguments.length; i++) {
+          var formatted = formatConsoleArg(arguments[i]);
+          if (formatted) parts.push(formatted);
+        }
+        var joined = parts.join(" ").replace(/\\s+/g, " ").trim();
+        // Capture real React / Next.js / runtime errors while filtering non-fatal dev warnings
+        var isFatalConsole =
+          /Hydration failed|Text content does not match|There was an error while hydrating|Invalid hook call|Uncaught |TypeError:|ReferenceError:|SyntaxError:|RangeError:|Error: Invalid src prop|unconfigured host|ChunkLoadError|The above error occurred in/i.test(
+            joined
+          );
+        var isNoisyWarning =
+          /Download the React DevTools|Warning: Each child in a list|Warning: validateDOMNesting|findDOMNode is deprecated/i.test(
+            joined
+          );
+        if (joined && isFatalConsole && !isNoisyWarning) {
+          sendError(
+            "console",
+            joined.slice(0, 160),
+            "Browser console.error on " + window.location.pathname + ":\\n" + joined.slice(0, 1800),
+            0
+          );
+        }
+      } catch (_) {}
+      return origConsoleError.apply(console, arguments);
+    };
   }
 
   window.addEventListener("error", function (event) {
@@ -61,27 +104,64 @@ export const APPFORGE_BRIDGE_SCRIPT_CONTENT = `(function () {
     window.fetch = function () {
       var args = arguments;
       var reqUrl = typeof args[0] === "string" ? args[0] : (args[0] && args[0].url) || "";
+      var reqMethod =
+        (args[1] && args[1].method) ||
+        (args[0] && typeof args[0] === "object" && args[0].method) ||
+        "GET";
+      reqMethod = String(reqMethod || "GET").toUpperCase();
       return origFetch.apply(this, args).then(function (res) {
-        if (res && res.status >= 500 && reqUrl.indexOf("/api/") !== -1) {
+        var isBrokenApi =
+          res &&
+          reqUrl.indexOf("/api/") !== -1 &&
+          (res.status >= 500 || res.status === 404 || res.status === 405);
+        if (isBrokenApi) {
           res
             .clone()
             .text()
             .then(function (bodyText) {
               sendError(
                 "api",
-                "API " + reqUrl + " failed with HTTP " + res.status,
-                "Request: " + reqUrl + "\\nStatus: " + res.status + "\\nResponse: " + bodyText.slice(0, 1200),
+                reqMethod + " " + reqUrl + " failed with HTTP " + res.status,
+                "Request: " + reqMethod + " " + reqUrl + "\\nStatus: " + res.status + "\\nResponse: " + bodyText.slice(0, 1200),
                 res.status
               );
             })
             .catch(function () {
-              sendError("api", "API " + reqUrl + " failed with HTTP " + res.status, reqUrl, res.status);
+              sendError(
+                "api",
+                reqMethod + " " + reqUrl + " failed with HTTP " + res.status,
+                reqMethod + " " + reqUrl,
+                res.status
+              );
             });
         }
         return res;
       });
     };
   }
+
+  // Detect Next.js dev error overlay (<nextjs-portal>) if rendered after mount
+  function inspectNextErrorOverlay() {
+    try {
+      var portal = document.querySelector("nextjs-portal");
+      if (!portal || !portal.shadowRoot) return;
+      var overlayText = (portal.shadowRoot.textContent || "").replace(/\\s+/g, " ").trim();
+      if (
+        overlayText &&
+        /Unhandled Runtime Error|Server Error|Build Error|Failed to compile|TypeError|ReferenceError|Module not found/i.test(
+          overlayText
+        )
+      ) {
+        sendError(
+          "nextjs-overlay",
+          overlayText.slice(0, 160),
+          "Next.js dev overlay error on " + window.location.pathname + ":\\n" + overlayText.slice(0, 1800),
+          0
+        );
+      }
+    } catch (_) {}
+  }
+  setTimeout(inspectNextErrorOverlay, 1600);
 
   // === Visual Click-to-Edit Element Picker (v2) ===
   var pickerActive = false;
@@ -265,13 +345,13 @@ export const APPFORGE_BRIDGE_SCRIPT_CONTENT = `(function () {
       setPickerMode(Boolean(data.active));
     } else if (data.type === "ping-bridge") {
       try {
-        window.parent.postMessage({ source: "appforge-bridge-ready", version: 2 }, "*");
+        window.parent.postMessage({ source: "appforge-bridge-ready", version: 3 }, "*");
       } catch (_) {}
     }
   });
 
   try {
-    window.parent.postMessage({ source: "appforge-bridge-ready", version: 2 }, "*");
+    window.parent.postMessage({ source: "appforge-bridge-ready", version: 3 }, "*");
   } catch (_) {}
 })();
 `;

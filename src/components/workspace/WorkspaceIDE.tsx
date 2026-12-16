@@ -91,6 +91,7 @@ interface CapturedRuntimeError {
   httpStatus: number;
   fingerprint: string;
   source?: "server" | "client";
+  kind?: string;
 }
 
 export function WorkspaceIDE({
@@ -237,6 +238,9 @@ export function WorkspaceIDE({
   const [dismissedErrorFp, setDismissedErrorFp] = useState<string | null>(null);
   const [showErrorTrace, setShowErrorTrace] = useState(false);
   const [checkingErrors, setCheckingErrors] = useState(false);
+  const [autoHealEnabled, setAutoHealEnabled] = useState(true);
+  const autoHealCountForBuildRef = useRef<number>(0);
+  const autoHealedFingerprintsRef = useRef<Set<string>>(new Set());
   const lastHealthCheckAtRef = useRef<number>(0);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -327,10 +331,11 @@ export function WorkspaceIDE({
   // Capture live client-side errors AND visual element-picker events from the preview iframe bridge
   useEffect(() => {
     function handlePreviewMessage(event: MessageEvent) {
-      const payload = event.data as
+          const payload = event.data as
         | {
             source?: string;
             version?: number;
+            kind?: string;
             element?: SelectedPreviewElement;
             summary?: string;
             details?: string;
@@ -387,8 +392,9 @@ export function WorkspaceIDE({
       const details = String(payload.details || summary).slice(0, 2000);
       const httpStatus =
         typeof payload.httpStatus === "number" ? payload.httpStatus : 0;
+      const kind = typeof payload.kind === "string" ? payload.kind : "runtime";
       const fingerprint = String(
-        payload.fingerprint || `client:${summary.slice(0, 80)}`
+        payload.fingerprint || `client:${kind}:${summary.slice(0, 80)}`
       );
 
       setRuntimeError({
@@ -397,8 +403,9 @@ export function WorkspaceIDE({
         httpStatus,
         fingerprint,
         source: "client",
+        kind,
       });
-      appendLog(`[preview-error] ${summary}`);
+      appendLog(`[preview-${kind}] ${summary}`);
     }
 
     window.addEventListener("message", handlePreviewMessage);
@@ -1373,6 +1380,7 @@ Must include:
       }
     }
 
+    autoHealCountForBuildRef.current = 0;
     await sendMessageToAgent(promptText, "scaffold", imgs);
   }
 
@@ -1391,6 +1399,7 @@ Must include:
     setInput("");
     setAttachedImages([]);
     if (activeEl) setSelectedElement(null);
+    autoHealCountForBuildRef.current = 0;
     await sendMessageToAgent(
       text,
       activeEl || messages.length > 0 || Boolean(initialSnapshotKey)
@@ -1400,23 +1409,41 @@ Must include:
     );
   }
 
-  async function handleAutoFixRuntimeError() {
-    if (!runtimeError || isStreaming) return;
-    const errSnapshot = runtimeError;
+  async function handleAutoFixRuntimeError(
+    errOverride?: CapturedRuntimeError,
+    automatic = false
+  ) {
+    const errSnapshot = errOverride ?? runtimeError;
+    if (!errSnapshot || isStreaming) return;
     setRuntimeError(null);
     setDismissedErrorFp(null);
     setShowErrorTrace(false);
 
-    const fixPrompt = `Fix this live runtime/compile error captured from the running Next.js app (HTTP ${errSnapshot.httpStatus}):
+    const kindLabel =
+      errSnapshot.kind === "api"
+        ? `Broken API call (HTTP ${errSnapshot.httpStatus})`
+        : errSnapshot.kind === "console"
+          ? "Browser Console / React Hydration Error"
+          : errSnapshot.kind === "nextjs-overlay"
+            ? "Next.js Dev Overlay Compile/Runtime Error"
+            : errSnapshot.kind === "react-render"
+              ? "React Render ErrorBoundary Crash"
+              : errSnapshot.source === "client"
+                ? "Browser Runtime Error"
+                : `Next.js Server Error (HTTP ${errSnapshot.httpStatus})`;
+
+    const fixPrompt = `${
+      automatic ? "[Auto-Heal] " : ""
+    }Fix this live ${kindLabel} captured directly from the running app preview:
 
 Summary: ${errSnapshot.summary}
 
-Server log / stack trace:
+Captured trace / response:
 \`\`\`
 ${errSnapshot.details}
 \`\`\`
 
-Inspect the affected files, fix the root cause (including Prisma schema/db sync if it is a database error), verify with \`npx tsc --noEmit\`, and confirm the app returns HTTP 200.`;
+Use your tools (\`grep_search\`, \`read_file\`, \`patch_file\`, \`run_command\`) to locate the root cause, fix it cleanly while keeping all working features intact (sync Prisma if it's a database issue, or add/align the missing API route/method if it's an API 404/405/500), and verify with \`npx tsc --noEmit\`.`;
 
     await sendMessageToAgent(fixPrompt, "debug");
   }
@@ -1425,6 +1452,49 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
     runtimeError && runtimeError.fingerprint !== dismissedErrorFp
       ? runtimeError
       : null;
+
+  // Automatic 1-pass preview error self-heal (strictly capped at 1 auto-fix per build turn
+  // and deduplicated per error fingerprint so it never loops or wastes credits)
+  const triggerAutoFixRef = useRef(handleAutoFixRuntimeError);
+  triggerAutoFixRef.current = handleAutoFixRuntimeError;
+
+  useEffect(() => {
+    if (
+      !activeRuntimeError ||
+      !autoHealEnabled ||
+      isStreaming ||
+      outOfCredits ||
+      messages.length === 0
+    ) {
+      return;
+    }
+    if (autoHealCountForBuildRef.current >= 1) return;
+    if (autoHealedFingerprintsRef.current.has(activeRuntimeError.fingerprint)) {
+      return;
+    }
+
+    const captured = activeRuntimeError;
+    const timer = setTimeout(() => {
+      if (autoHealCountForBuildRef.current >= 1) return;
+      autoHealCountForBuildRef.current += 1;
+      autoHealedFingerprintsRef.current.add(captured.fingerprint);
+      appendLog(
+        `[auto-heal] Detected live preview error — automatically fixing: ${captured.summary}`
+      );
+      showToast("Preview error detected — Auto-healing with Auto (RouteLLM)...");
+      void triggerAutoFixRef.current(captured, true);
+    }, 850);
+
+    return () => clearTimeout(timer);
+  }, [
+    activeRuntimeError,
+    appendLog,
+    autoHealEnabled,
+    isStreaming,
+    messages.length,
+    outOfCredits,
+    showToast,
+  ]);
 
   const viewportWidthClass =
     viewport === "mobile"
@@ -1984,7 +2054,7 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
                 </div>
                 <button
                   type="button"
-                  onClick={handleAutoFixRuntimeError}
+                  onClick={() => void handleAutoFixRuntimeError()}
                   className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-rose-500"
                 >
                   <Wrench className="h-3 w-3" />
@@ -2249,31 +2319,58 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
                   </span>
                   <div className="flex shrink-0 items-center gap-2.5">
                     {sandboxId && sandboxState === "ready" && (
-                      <button
-                        type="button"
-                        disabled={checkingErrors}
-                        onClick={() =>
-                          void checkRuntimeError(sandboxId, {
-                            silent: false,
-                            force: true,
-                          })
-                        }
-                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition disabled:opacity-50 ${
-                          activeRuntimeError
-                            ? "border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
-                            : "border-border bg-panel text-slate-300 hover:border-slate-500 hover:text-white"
-                        }`}
-                        title="Check Next.js server logs and HTTP status for runtime errors"
-                      >
-                        {checkingErrors ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <Bug className="h-3 w-3" />
-                        )}
-                        <span>
-                          {activeRuntimeError ? "Error Found" : "Scan Errors"}
-                        </span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAutoHealEnabled((prev) => {
+                              const next = !prev;
+                              showToast(
+                                next
+                                  ? "Auto-Heal enabled: browser & API errors will fix automatically."
+                                  : "Auto-Heal paused: errors will show a manual Fix button."
+                              );
+                              return next;
+                            });
+                          }}
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition ${
+                            autoHealEnabled
+                              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+                              : "border-border bg-panel text-slate-400 hover:text-slate-200"
+                          }`}
+                          title="Automatically detect and fix live browser console, React, and API errors (max 1 auto-fix per build)"
+                        >
+                          <Wrench className="h-3 w-3" />
+                          <span className="hidden md:inline">
+                            Auto-Heal {autoHealEnabled ? "ON" : "OFF"}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={checkingErrors}
+                          onClick={() =>
+                            void checkRuntimeError(sandboxId, {
+                              silent: false,
+                              force: true,
+                            })
+                          }
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition disabled:opacity-50 ${
+                            activeRuntimeError
+                              ? "border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
+                              : "border-border bg-panel text-slate-300 hover:border-slate-500 hover:text-white"
+                          }`}
+                          title="Check Next.js server logs and HTTP status for runtime errors"
+                        >
+                          {checkingErrors ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Bug className="h-3 w-3" />
+                          )}
+                          <span>
+                            {activeRuntimeError ? "Error Found" : "Scan Errors"}
+                          </span>
+                        </button>
+                      </>
                     )}
                     {previewUrl ? (
                       <a
@@ -2304,9 +2401,16 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
                       <div className="flex min-w-0 flex-1 items-center gap-2">
                         <span className="shrink-0 rounded bg-rose-500/25 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-200">
                           {activeRuntimeError.source === "client"
-                            ? activeRuntimeError.httpStatus >= 500
+                            ? activeRuntimeError.kind === "api" &&
+                              activeRuntimeError.httpStatus > 0
                               ? `API ${activeRuntimeError.httpStatus}`
-                              : "CLIENT ERROR"
+                              : activeRuntimeError.kind === "console"
+                                ? "CONSOLE ERROR"
+                                : activeRuntimeError.kind === "nextjs-overlay"
+                                  ? "OVERLAY ERROR"
+                                  : activeRuntimeError.kind === "react-render"
+                                    ? "REACT CRASH"
+                                    : "CLIENT ERROR"
                             : activeRuntimeError.httpStatus === 0
                               ? "SERVER DOWN"
                               : `HTTP ${activeRuntimeError.httpStatus}`}
@@ -2327,7 +2431,7 @@ Inspect the affected files, fix the root cause (including Prisma schema/db sync 
                         <button
                           type="button"
                           disabled={isStreaming}
-                          onClick={handleAutoFixRuntimeError}
+                          onClick={() => void handleAutoFixRuntimeError()}
                           className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-rose-500 disabled:opacity-50"
                         >
                           <Wrench className="h-3 w-3" />

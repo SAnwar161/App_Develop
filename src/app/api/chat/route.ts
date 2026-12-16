@@ -1003,15 +1003,14 @@ Output ONLY the remaining/updated \`<appforge_patch>\` or \`<appforge_file>\` bl
 
           // 4. Deterministic Verify & Self-Heal Loop (up to 2 automatic fix cycles)
           if (filesChanged) {
-            // Always ensure client-side preview error bridge & React error boundary exist
+            // Always sync the latest client-side preview bridge (v3: console/hydration/API/overlay capture + picker)
+            // and React error boundary on every build/edit so restored sandboxes stay upgraded automatically.
             const existingBeforeVerify = new Set(await listAppFiles(sandbox));
-            if (!existingBeforeVerify.has(APPFORGE_BRIDGE_SCRIPT_PATH)) {
-              await writeAppFile(
-                sandbox,
-                APPFORGE_BRIDGE_SCRIPT_PATH,
-                APPFORGE_BRIDGE_SCRIPT_CONTENT
-              );
-            }
+            await writeAppFile(
+              sandbox,
+              APPFORGE_BRIDGE_SCRIPT_PATH,
+              APPFORGE_BRIDGE_SCRIPT_CONTENT
+            );
             if (!existingBeforeVerify.has(APPFORGE_ERROR_BOUNDARY_FILE.path)) {
               await writeAppFile(
                 sandbox,
@@ -1301,41 +1300,82 @@ Output ONLY the remaining/updated \`<appforge_patch>\` or \`<appforge_file>\` bl
               });
 
               const recentLogs = (await readDevLogs(sandbox)).slice(-45).join("\n");
-              const rtFocusFiles = extractMentionedFilePaths(recentLogs);
-              const [updatedContext, updatedCompactContext] = await Promise.all([
-                buildWorkspaceContext(sandbox, "full", {
-                  userQuery: `${htmlFailure || apiFailure || ""}\n${recentLogs}`,
-                  focusFiles: rtFocusFiles,
-                }),
-                buildWorkspaceContext(sandbox, "compact", {
-                  userQuery: `${htmlFailure || apiFailure || ""}\n${recentLogs}`,
-                  focusFiles: rtFocusFiles,
-                }),
-              ]);
-              const rtFix = await generateWithFailover({
+              const rtOverview = await buildCompactProjectOverview(sandbox);
+              const rtAgent = await runToolCallingAgent({
+                sandbox,
                 primary: activeResolved,
                 tier: routingTier,
-                system: `${editPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedContext}`,
-                compactSystem: `${editPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedCompactContext}`,
+                system: `${agenticEditPromptForType}\n\n=== WORKSPACE OVERVIEW ===\n${rtOverview}`,
                 messages: [
                   ...conversationHistory,
                   {
                     role: "user",
                     content: `The app compiled with TypeScript, but live smoke-testing detected a runtime/rendering error (${
                       apiFailure || htmlFailure || `GET / returned HTTP ${httpCode}`
-                    }).\n\nRecent Next.js server logs:\n${truncate(recentLogs, 2800)}\n\nFix the root cause surgically and output ONLY the corrected \`<appforge_patch>\` or \`<appforge_file>\` blocks.`,
+                    }).\n\nRecent Next.js server logs:\n${truncate(recentLogs, 2800)}\n\nUse your tools to inspect the affected files, fix the root cause surgically, and verify with \`npx tsc --noEmit\`.`,
                   },
                 ],
+                maxSteps: 8,
+                emitStep,
+                onFileMutated: (filePath, content) => {
+                  trackFileEffects(filePath, content);
+                },
+                onFileDeleted: () => {
+                  filesChanged = true;
+                },
                 onSwitch: (candidate) => {
                   activeResolved = candidate;
                 },
               });
 
-              activeResolved = rtFix.resolved;
-              totalInputTokens += rtFix.inputTokens;
-              totalOutputTokens += rtFix.outputTokens;
-              totalCachedInputTokens += rtFix.cachedInputTokens;
-              await applyParsedOutput(rtFix.text);
+              activeResolved = rtAgent.resolved;
+              totalInputTokens += rtAgent.inputTokens;
+              totalOutputTokens += rtAgent.outputTokens;
+              totalCachedInputTokens += rtAgent.cachedInputTokens;
+
+              if (
+                rtAgent.ok &&
+                rtAgent.text &&
+                /<appforge_(?:file|patch|delete)\b/i.test(rtAgent.text)
+              ) {
+                await applyParsedOutput(rtAgent.text);
+              } else if (!rtAgent.ok || rtAgent.mutationsCount === 0) {
+                const rtFocusFiles = extractMentionedFilePaths(recentLogs);
+                const [updatedContext, updatedCompactContext] = await Promise.all([
+                  buildWorkspaceContext(sandbox, "full", {
+                    userQuery: `${htmlFailure || apiFailure || ""}\n${recentLogs}`,
+                    focusFiles: rtFocusFiles,
+                  }),
+                  buildWorkspaceContext(sandbox, "compact", {
+                    userQuery: `${htmlFailure || apiFailure || ""}\n${recentLogs}`,
+                    focusFiles: rtFocusFiles,
+                  }),
+                ]);
+                const rtFix = await generateWithFailover({
+                  primary: activeResolved,
+                  tier: routingTier,
+                  system: `${editPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedContext}`,
+                  compactSystem: `${editPromptForType}\n\n=== CURRENT WORKSPACE SNAPSHOT ===\n${updatedCompactContext}`,
+                  messages: [
+                    ...conversationHistory,
+                    {
+                      role: "user",
+                      content: `The app compiled with TypeScript, but live smoke-testing detected a runtime/rendering error (${
+                        apiFailure || htmlFailure || `GET / returned HTTP ${httpCode}`
+                      }).\n\nRecent Next.js server logs:\n${truncate(recentLogs, 2800)}\n\nFix the root cause surgically and output ONLY the corrected \`<appforge_patch>\` or \`<appforge_file>\` blocks.`,
+                    },
+                  ],
+                  onSwitch: (candidate) => {
+                    activeResolved = candidate;
+                  },
+                });
+
+                activeResolved = rtFix.resolved;
+                totalInputTokens += rtFix.inputTokens;
+                totalOutputTokens += rtFix.outputTokens;
+                totalCachedInputTokens += rtFix.cachedInputTokens;
+                await applyParsedOutput(rtFix.text);
+              }
 
               await safeRunCommand(
                 sandbox,
