@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { getAdminAccess } from "@/lib/admin/auth";
 import { VALID_APP_TYPES, type AppBuildType } from "@/lib/app-types";
-import { UUID_REGEX } from "@/lib/auth/api-guard";
+import { requireAuthenticatedUser, UUID_REGEX } from "@/lib/auth/api-guard";
 import type { AppHealthReport, AppHealthStatus } from "@/lib/marketplace/health";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
@@ -48,6 +49,7 @@ export interface MarketplaceDetailDTO {
   importedFromComputer: boolean;
   importedFileCount: number | null;
   framework: string | null;
+  screenshots: string[];
   healthStatus: AppHealthStatus;
   healthScore: number;
   healthReport: AppHealthReport | null;
@@ -309,6 +311,11 @@ export async function GET(
       (typeof specJson.framework === "string" && specJson.framework) ||
       healthReport?.framework ||
       "Next.js + Tailwind CSS",
+    screenshots: Array.isArray(specJson.marketplaceScreenshots)
+      ? (specJson.marketplaceScreenshots as unknown[]).filter(
+          (s): s is string => typeof s === "string" && s.length > 10
+        )
+      : [],
     healthStatus,
     healthScore: Number(listingRow.health_score ?? 0),
     healthReport,
@@ -335,4 +342,119 @@ export async function GET(
     },
     { headers: { "Cache-Control": "no-store" } }
   );
+}
+
+const patchListingSchema = z.object({
+  previewUrl: z.string().max(400).nullable().optional(),
+  screenshots: z
+    .array(z.string().startsWith("data:image/").max(800_000))
+    .max(4)
+    .optional(),
+});
+
+/**
+ * Allows platform admins (or the listing owner) to quickly attach instant screenshots
+ * or set a permanent Live Demo URL (e.g. Vercel deployment) right from the showcase page.
+ */
+export async function PATCH(
+  request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const { id } = await context.params;
+  if (!UUID_REGEX.test(id)) {
+    return NextResponse.json({ error: "Invalid listing ID." }, { status: 400 });
+  }
+
+  const auth = await requireAuthenticatedUser(
+    "Sign in as an administrator to update listing preview media."
+  );
+  if (!auth.ok) return auth.response;
+
+  const admin = createAdminSupabaseClient();
+  if (!admin) {
+    return NextResponse.json(
+      { error: "Supabase service client not configured." },
+      { status: 500 }
+    );
+  }
+
+  const body = await request.json().catch(() => null);
+  const parsed = patchListingSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: "Invalid preview media payload (max 4 images under 600KB each)." },
+      { status: 400 }
+    );
+  }
+
+  const { data: listing } = await admin
+    .from("marketplace_listings")
+    .select("id, project_id, seller_id")
+    .eq("id", id)
+    .single();
+
+  if (!listing) {
+    return NextResponse.json({ error: "Listing not found." }, { status: 404 });
+  }
+
+  if (!auth.isAdmin && listing.seller_id !== auth.userId) {
+    return NextResponse.json(
+      { error: "Only platform administrators can edit listing media." },
+      { status: 403 }
+    );
+  }
+
+  if (parsed.data.previewUrl !== undefined) {
+    const cleanUrl = parsed.data.previewUrl?.trim() || null;
+    if (cleanUrl) {
+      try {
+        const u = new URL(cleanUrl);
+        if (u.protocol !== "https:" && u.protocol !== "http:") {
+          return NextResponse.json(
+            { error: "Demo URL must start with https:// or http://" },
+            { status: 400 }
+          );
+        }
+      } catch {
+        return NextResponse.json(
+          { error: "Please enter a valid Live Demo URL." },
+          { status: 400 }
+        );
+      }
+    }
+
+    await admin
+      .from("marketplace_listings")
+      .update({
+        preview_url: cleanUrl,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", id);
+  }
+
+  if (parsed.data.screenshots !== undefined) {
+    const { data: proj } = await admin
+      .from("projects")
+      .select("spec_json")
+      .eq("id", listing.project_id)
+      .single();
+
+    const prevSpec =
+      proj?.spec_json && typeof proj.spec_json === "object"
+        ? (proj.spec_json as Record<string, unknown>)
+        : {};
+
+    await admin
+      .from("projects")
+      .update({
+        spec_json: {
+          ...prevSpec,
+          marketplaceScreenshots: parsed.data.screenshots,
+        },
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", listing.project_id);
+  }
+
+  return NextResponse.json({ ok: true });
 }

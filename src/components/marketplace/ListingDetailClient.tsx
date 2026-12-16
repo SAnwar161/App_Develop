@@ -19,6 +19,8 @@ import {
   Globe,
   HardDrive,
   HeartPulse,
+  ImagePlus,
+  Link2,
   Loader2,
   Lock,
   Mail,
@@ -142,7 +144,11 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Interactive preview state (supports permanent demo URLs + on-demand E2B live sandbox previews)
+  // Interactive preview state (supports instant screenshots + permanent demo URLs + on-demand E2B live preview)
+  const [showcaseMode, setShowcaseMode] = useState<"screenshots" | "live">(
+    "live"
+  );
+  const [activeShotIdx, setActiveShotIdx] = useState(0);
   const [viewport, setViewport] = useState<PreviewViewport>("desktop");
   const [iframeKey, setIframeKey] = useState(0);
   const [livePreviewUrl, setLivePreviewUrl] = useState<string | null>(null);
@@ -151,6 +157,11 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
   const [previewLogs, setPreviewLogs] = useState<string[]>([]);
   const [previewRequestedForId, setPreviewRequestedForId] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+
+  // Admin quick media editor (Screenshots + Live Demo URL)
+  const [showMediaEditor, setShowMediaEditor] = useState(false);
+  const [demoUrlDraft, setDemoUrlDraft] = useState("");
+  const [savingMedia, setSavingMedia] = useState(false);
 
   // Actions state
   const [buying, setBuying] = useState(false);
@@ -188,8 +199,12 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
         }
         const detail = data.listing as MarketplaceDetailDTO;
         setListing(detail);
+        setDemoUrlDraft(detail.previewUrl ?? "");
         if (detail.previewUrl && !detail.previewUrl.includes(".e2b.app")) {
           setLivePreviewUrl(detail.previewUrl);
+          setShowcaseMode("live");
+        } else if (detail.screenshots.length > 0) {
+          setShowcaseMode("screenshots");
         }
         setAuthenticated(Boolean(data.authenticated));
         setIsAdmin(Boolean(data.isAdmin));
@@ -259,7 +274,7 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
     []
   );
 
-  // Automatically boot the live interactive preview for uploaded apps when no permanent demo URL exists
+  // Automatically boot the live interactive preview only when no permanent URL and no screenshots exist yet
   useEffect(() => {
     if (!listing) return;
     if (previewRequestedForId === listing.id) return;
@@ -268,11 +283,131 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
       setPreviewRequestedForId(listing.id);
       return;
     }
+    if (listing.screenshots.length > 0) {
+      setPreviewRequestedForId(listing.id);
+      return;
+    }
     if (listing.hasSnapshot || listing.previewUrl) {
       setPreviewRequestedForId(listing.id);
       void launchLivePreview(listing.id);
     }
   }, [launchLivePreview, listing, previewRequestedForId]);
+
+  async function compressImageToDataUrl(file: File): Promise<string> {
+    const rawDataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("Could not read image"));
+      reader.readAsDataURL(file);
+    });
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Invalid image"));
+      el.src = rawDataUrl;
+    });
+    const maxW = 1280;
+    const scale = img.width > maxW ? maxW / img.width : 1;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return rawDataUrl;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.82);
+  }
+
+  async function handleUploadScreenshots(files: FileList | null) {
+    if (!listing || !files || files.length === 0 || savingMedia) return;
+    setSavingMedia(true);
+    setActionMsg(null);
+    try {
+      const nextShots = [...listing.screenshots];
+      for (const file of Array.from(files)) {
+        if (nextShots.length >= 4) break;
+        if (!file.type.startsWith("image/")) continue;
+        const compressed = await compressImageToDataUrl(file);
+        nextShots.push(compressed);
+      }
+      const res = await fetch(
+        `/api/marketplace/${encodeURIComponent(listing.id)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ screenshots: nextShots }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to save screenshots.");
+      setShowcaseMode("screenshots");
+      setActiveShotIdx(Math.max(0, nextShots.length - 1));
+      setActionMsg("Screenshots saved! Visitors will now see them instantly.");
+      await loadDetail(false);
+    } catch (err) {
+      setActionMsg(
+        err instanceof Error ? err.message : "Could not upload screenshots."
+      );
+    } finally {
+      setSavingMedia(false);
+    }
+  }
+
+  async function handleRemoveScreenshot(index: number) {
+    if (!listing || savingMedia) return;
+    setSavingMedia(true);
+    try {
+      const nextShots = listing.screenshots.filter((_, idx) => idx !== index);
+      const res = await fetch(
+        `/api/marketplace/${encodeURIComponent(listing.id)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ screenshots: nextShots }),
+        }
+      );
+      if (res.ok) {
+        setActiveShotIdx(0);
+        await loadDetail(false);
+      }
+    } finally {
+      setSavingMedia(false);
+    }
+  }
+
+  async function handleSaveDemoUrl(e: React.FormEvent) {
+    e.preventDefault();
+    if (!listing || savingMedia) return;
+    setSavingMedia(true);
+    setActionMsg(null);
+    try {
+      const res = await fetch(
+        `/api/marketplace/${encodeURIComponent(listing.id)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ previewUrl: demoUrlDraft.trim() || null }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to save Live Demo URL.");
+      const cleaned = demoUrlDraft.trim() || null;
+      setLivePreviewUrl(cleaned);
+      if (cleaned) setShowcaseMode("live");
+      setShowMediaEditor(false);
+      setActionMsg(
+        cleaned
+          ? "Live Demo URL saved! Visitors will now see your live app immediately."
+          : "Live Demo URL cleared."
+      );
+      await loadDetail(false);
+    } catch (err) {
+      setActionMsg(
+        err instanceof Error ? err.message : "Could not save Live Demo URL."
+      );
+    } finally {
+      setSavingMedia(false);
+    }
+  }
 
   const filteredFeed = useMemo(() => {
     if (!listing) return [];
@@ -633,22 +768,73 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
       <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-3">
         {/* LEFT 2 COLUMNS: Interactive Preview + About + Health Diagnostics + Reviews/Comments */}
         <div className="space-y-6 lg:col-span-2">
-          {/* 1. Interactive Live Preview / Showcase Stage */}
+          {/* 1. Visual Showcase: Instant Screenshots Gallery + Interactive Live Preview */}
           <section className="overflow-hidden rounded-2xl border border-border bg-panel">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface/80 px-4 py-2.5">
-              <div className="flex items-center gap-2 text-xs font-semibold text-white">
-                <Globe className="h-4 w-4 text-emerald-400" />
-                Interactive Live App Preview
-                {livePreviewUrl && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                    Live
-                  </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {listing.screenshots.length > 0 ? (
+                  <div className="inline-flex rounded-lg border border-border bg-panel p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setShowcaseMode("screenshots")}
+                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition ${
+                        showcaseMode === "screenshots"
+                          ? "bg-indigo-600 text-white"
+                          : "text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      <ImagePlus className="h-3 w-3" />
+                      Screenshots ({listing.screenshots.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowcaseMode("live");
+                        if (!livePreviewUrl && !bootingPreview && listing.hasSnapshot) {
+                          void launchLivePreview(listing.id);
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition ${
+                        showcaseMode === "live"
+                          ? "bg-emerald-600 text-white"
+                          : "text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      <Globe className="h-3 w-3" />
+                      Live App View
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                    <Globe className="h-4 w-4 text-emerald-400" />
+                    Interactive Live App Preview
+                    {livePreviewUrl && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                        Live
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
 
-              <div className="flex items-center gap-1.5">
-                {livePreviewUrl && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(isAdmin || listing.isOwnedByViewer) && (
+                  <button
+                    type="button"
+                    onClick={() => setShowMediaEditor((v) => !v)}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium transition ${
+                      showMediaEditor
+                        ? "border-indigo-400 bg-indigo-500/20 text-indigo-100"
+                        : "border-border bg-panel text-slate-300 hover:border-indigo-500/50 hover:text-white"
+                    }`}
+                  >
+                    <ImagePlus className="h-3 w-3" />
+                    {showMediaEditor ? "Close Media Setup" : "Add Screenshots / Demo URL"}
+                  </button>
+                )}
+
+                {showcaseMode === "live" && livePreviewUrl && (
                   <>
                     {(
                       [
@@ -695,20 +881,129 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
                     </a>
                   </>
                 )}
-                {!livePreviewUrl && !bootingPreview && listing.hasSnapshot && (
-                  <button
-                    type="button"
-                    onClick={() => void launchLivePreview(listing.id)}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
-                  >
-                    <Play className="h-3 w-3" />
-                    Launch Live View
-                  </button>
-                )}
+                {showcaseMode === "live" &&
+                  !livePreviewUrl &&
+                  !bootingPreview &&
+                  listing.hasSnapshot && (
+                    <button
+                      type="button"
+                      onClick={() => void launchLivePreview(listing.id)}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                    >
+                      <Play className="h-3 w-3" />
+                      Launch Live View
+                    </button>
+                  )}
               </div>
             </div>
 
-            {livePreviewUrl ? (
+            {/* Admin Easy Media Setup Drawer (Screenshots + Permanent Demo URL) */}
+            {showMediaEditor && (isAdmin || listing.isOwnedByViewer) && (
+              <div className="space-y-3 border-b border-indigo-500/30 bg-indigo-950/25 p-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-white">
+                      Easy Visual Showcase Setup (Instant Load for Buyers)
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      Upload up to 4 app screenshots OR paste any hosted Live Demo URL (e.g. Vercel / Netlify).
+                    </p>
+                  </div>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500">
+                    {savingMedia ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <ImagePlus className="h-3.5 w-3.5" />
+                    )}
+                    Upload Screenshots ({listing.screenshots.length}/4)
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      disabled={savingMedia || listing.screenshots.length >= 4}
+                      onChange={(e) => {
+                        void handleUploadScreenshots(e.target.files);
+                        e.target.value = "";
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+
+                <form
+                  onSubmit={(e) => void handleSaveDemoUrl(e)}
+                  className="flex flex-wrap items-center gap-2"
+                >
+                  <div className="relative flex-1">
+                    <Link2 className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+                    <input
+                      type="url"
+                      value={demoUrlDraft}
+                      onChange={(e) => setDemoUrlDraft(e.target.value)}
+                      placeholder="https://your-live-app.vercel.app (optional permanent live demo URL)"
+                      className="w-full rounded-lg border border-border bg-surface py-1.5 pl-8 pr-3 text-xs text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={savingMedia}
+                    className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                  >
+                    {savingMedia ? "Saving..." : "Save Demo URL"}
+                  </button>
+                </form>
+              </div>
+            )}
+
+            {/* SCREENSHOTS SHOWCASE MODE */}
+            {showcaseMode === "screenshots" && listing.screenshots.length > 0 ? (
+              <div className="bg-canvas/70 p-4">
+                <div className="relative overflow-hidden rounded-xl border border-border bg-black/40">
+                  <img
+                    src={
+                      listing.screenshots[activeShotIdx] ??
+                      listing.screenshots[0]
+                    }
+                    alt={`${listing.title} screenshot ${activeShotIdx + 1}`}
+                    className="max-h-[480px] w-full object-contain"
+                  />
+                  {(isAdmin || listing.isOwnedByViewer) && (
+                    <button
+                      type="button"
+                      disabled={savingMedia}
+                      onClick={() => void handleRemoveScreenshot(activeShotIdx)}
+                      className="absolute right-3 top-3 inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-black/70 px-2.5 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-600 hover:text-white"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      Remove
+                    </button>
+                  )}
+                </div>
+
+                {listing.screenshots.length > 1 && (
+                  <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                    {listing.screenshots.map((shot, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => setActiveShotIdx(idx)}
+                        className={`overflow-hidden rounded-lg border-2 transition ${
+                          idx === activeShotIdx
+                            ? "border-indigo-400 shadow-md shadow-indigo-500/30"
+                            : "border-border opacity-70 hover:opacity-100"
+                        }`}
+                      >
+                        <img
+                          src={shot}
+                          alt={`Thumbnail ${idx + 1}`}
+                          className="h-14 w-24 object-cover"
+                        />
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : livePreviewUrl ? (
               <div className="bg-canvas/70 p-3">
                 <div
                   className={`mx-auto overflow-hidden rounded-xl border border-border bg-white shadow-2xl transition-all ${viewportWidthClass}`}

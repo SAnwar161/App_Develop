@@ -78,23 +78,31 @@ export async function restoreProjectSnapshot(
   const arrayBuffer = await data.arrayBuffer();
   await sandbox.files.write(SNAPSHOT_TMP_ARCHIVE, arrayBuffer);
 
-  // Clean out starter app source/config files (preserving node_modules & .git) so starter splash page
-  // can NEVER shadow an uploaded Next.js (src/app, app/, pages/), Vite, or static HTML app.
+  // Clean out ALL starter source & manifest files (including starter package.json, preserving node_modules & .git)
+  // so stale Next.js starter files can NEVER shadow an uploaded Next.js, Vite, static HTML, or subfolder app.
   const restoreCmd = `
 set -e
-rm -rf ${APP_DIR}/src ${APP_DIR}/app ${APP_DIR}/pages ${APP_DIR}/public ${APP_DIR}/prisma ${APP_DIR}/.next ${APP_DIR}/index.html ${APP_DIR}/next.config.* ${APP_DIR}/tailwind.config.* ${APP_DIR}/postcss.config.* ${APP_DIR}/tsconfig.json
+rm -rf ${APP_DIR}/src ${APP_DIR}/app ${APP_DIR}/pages ${APP_DIR}/public ${APP_DIR}/prisma ${APP_DIR}/.next ${APP_DIR}/package.json ${APP_DIR}/package-lock.json ${APP_DIR}/index.html ${APP_DIR}/next.config.* ${APP_DIR}/tailwind.config.* ${APP_DIR}/postcss.config.* ${APP_DIR}/tsconfig.json
 tar -xzf ${SNAPSHOT_TMP_ARCHIVE} -C ${APP_DIR}
 rm -f ${SNAPSHOT_TMP_ARCHIVE}
 cd ${APP_DIR}
 
-# If the archive had an extra wrapper directory (no package.json/index.html at root, single subdir with one), unwrap it
+# If the archive had an extra wrapper directory (no package.json/index.html at root, nested app inside subdir), unwrap it
 if [ ! -f package.json ] && [ ! -f index.html ]; then
-  SUB=$(find . -maxdepth 2 \\( -name package.json -o -name index.html \\) -not -path './node_modules/*' | head -n 1 || true)
+  SUB=$(find . -maxdepth 3 \\( -name package.json -o -name index.html \\) -not -path './node_modules/*' | head -n 1 || true)
   if [ -n "$SUB" ]; then
     SUBDIR=$(dirname "$SUB")
     if [ "$SUBDIR" != "." ]; then
       cp -a "$SUBDIR/." . && rm -rf "$SUBDIR"
     fi
+  fi
+fi
+
+# If it's a static HTML app with a differently named .html entry (e.g. app.html / home.html) and no index.html, link index.html
+if [ ! -f package.json ] && [ ! -f index.html ] && [ ! -f public/index.html ]; then
+  FIRST_HTML=$(find . -maxdepth 2 -name '*.html' -not -path './node_modules/*' | head -n 1 || true)
+  if [ -n "$FIRST_HTML" ]; then
+    cp "$FIRST_HTML" index.html
   fi
 fi
 

@@ -23,6 +23,7 @@ export interface MarketplaceListingDTO {
   listingType: "free" | "one_time";
   priceCents: number;
   previewUrl: string | null;
+  coverImage: string | null;
   supportEmail: string | null;
   tags: string[];
   salesCount: number;
@@ -158,6 +159,27 @@ export async function GET(request: Request) {
   const sellerIds = Array.from(
     new Set(listingRows.map((r) => String(r.seller_id || "")).filter(Boolean))
   );
+
+  // Fetch optional cover screenshot from each project's spec_json
+  const projectIds = Array.from(
+    new Set(listingRows.map((r) => String(r.project_id || "")).filter(Boolean))
+  );
+  const coverImageByProject = new Map<string, string>();
+  if (projectIds.length > 0) {
+    const { data: projSpecs } = await admin
+      .from("projects")
+      .select("id, spec_json")
+      .in("id", projectIds);
+    for (const p of projSpecs ?? []) {
+      const spec = p.spec_json as { marketplaceScreenshots?: unknown } | null;
+      if (
+        Array.isArray(spec?.marketplaceScreenshots) &&
+        typeof spec.marketplaceScreenshots[0] === "string"
+      ) {
+        coverImageByProject.set(p.id, spec.marketplaceScreenshots[0]);
+      }
+    }
+  }
   const sellerHandles = new Map<string, string>();
   if (sellerIds.length > 0) {
     const { data: sellerProfiles } = await admin
@@ -304,6 +326,7 @@ export async function GET(request: Request) {
             listingType: row.listing_type === "free" ? "free" : "one_time",
             priceCents: row.price_cents ?? 0,
             previewUrl: row.preview_url ?? null,
+            coverImage: coverImageByProject.get(row.project_id) ?? null,
             supportEmail: row.support_email ?? null,
             tags: Array.isArray(row.tags) ? row.tags : [],
             salesCount: row.sales_count ?? 0,
@@ -347,6 +370,7 @@ export async function GET(request: Request) {
       priceCents: Number(row.price_cents ?? 0),
       previewUrl:
         typeof row.preview_url === "string" ? row.preview_url : null,
+      coverImage: coverImageByProject.get(String(row.project_id || "")) ?? null,
       supportEmail:
         typeof row.support_email === "string" ? row.support_email : null,
       tags: Array.isArray(row.tags)

@@ -586,39 +586,81 @@ export function GalleryClient() {
                     }`}
                   >
                     <div>
-                      {/* Visual Showcase Header Strip */}
+                      {/* Visual Showcase Header Strip (Real Screenshot Cover or App-Type Gradient) */}
                       <Link
                         href={`/marketplace/${encodeURIComponent(listing.id)}`}
-                        className={`block border-b border-border/60 bg-gradient-to-br ${cardGrad} px-4 py-3.5 transition group-hover:brightness-110`}
+                        className="block border-b border-border/60 transition group-hover:brightness-110"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="rounded-full border border-indigo-400/35 bg-black/30 px-2.5 py-0.5 text-[10px] font-semibold text-indigo-100 backdrop-blur-sm">
-                            {preset.label}
-                          </span>
-                          <span
-                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                              isPaid
-                                ? "bg-emerald-500/25 text-emerald-200"
-                                : "bg-sky-500/25 text-sky-200"
-                            }`}
+                        {listing.coverImage ? (
+                          <div className="relative h-40 w-full overflow-hidden bg-black/50">
+                            <img
+                              src={listing.coverImage}
+                              alt={listing.title}
+                              className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                            />
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent" />
+                            <div className="absolute left-3 right-3 top-3 flex items-center justify-between gap-2">
+                              <span className="rounded-full border border-white/20 bg-black/55 px-2.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
+                                {preset.label}
+                              </span>
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold backdrop-blur-sm ${
+                                  isPaid
+                                    ? "bg-emerald-600/90 text-white"
+                                    : "bg-sky-600/90 text-white"
+                                }`}
+                              >
+                                {isPaid
+                                  ? `${formatUsd(listing.priceCents)}`
+                                  : "Free"}
+                              </span>
+                            </div>
+                            <div className="absolute bottom-3 left-3 right-3 flex items-end justify-between gap-2">
+                              <h2 className="line-clamp-1 text-base font-bold text-white drop-shadow">
+                                {listing.title}
+                              </h2>
+                              <span
+                                className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold backdrop-blur-sm ${healthColor}`}
+                              >
+                                <Activity className="h-2.5 w-2.5" />
+                                {healthLabel}
+                              </span>
+                            </div>
+                          </div>
+                        ) : (
+                          <div
+                            className={`bg-gradient-to-br ${cardGrad} px-4 py-3.5`}
                           >
-                            {isPaid
-                              ? `${formatUsd(listing.priceCents)}`
-                              : "Free"}
-                          </span>
-                        </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="rounded-full border border-indigo-400/35 bg-black/30 px-2.5 py-0.5 text-[10px] font-semibold text-indigo-100 backdrop-blur-sm">
+                                {preset.label}
+                              </span>
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                                  isPaid
+                                    ? "bg-emerald-500/25 text-emerald-200"
+                                    : "bg-sky-500/25 text-sky-200"
+                                }`}
+                              >
+                                {isPaid
+                                  ? `${formatUsd(listing.priceCents)}`
+                                  : "Free"}
+                              </span>
+                            </div>
 
-                        <div className="mt-3 flex items-end justify-between gap-2">
-                          <h2 className="line-clamp-1 text-base font-bold text-white group-hover:text-indigo-200">
-                            {listing.title}
-                          </h2>
-                          <span
-                            className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${healthColor}`}
-                          >
-                            <Activity className="h-2.5 w-2.5" />
-                            {healthLabel}
-                          </span>
-                        </div>
+                            <div className="mt-3 flex items-end justify-between gap-2">
+                              <h2 className="line-clamp-1 text-base font-bold text-white group-hover:text-indigo-200">
+                                {listing.title}
+                              </h2>
+                              <span
+                                className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${healthColor}`}
+                              >
+                                <Activity className="h-2.5 w-2.5" />
+                                {healthLabel}
+                              </span>
+                            </div>
+                          </div>
+                        )}
                       </Link>
 
                       <div className="p-4">

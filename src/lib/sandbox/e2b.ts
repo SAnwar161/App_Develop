@@ -149,11 +149,16 @@ export async function startOrRestartDevServer(sandbox: Sandbox): Promise<boolean
     sandbox,
     `node -e '
       const fs = require("fs");
+      const hasNextPages =
+        fs.existsSync("src/app") ||
+        fs.existsSync("app") ||
+        fs.existsSync("src/pages") ||
+        fs.existsSync("pages");
       if (fs.existsSync("package.json")) {
         try {
           const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
           const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
-          if (deps.next) { console.log("next"); process.exit(0); }
+          if (deps.next && hasNextPages) { console.log("next"); process.exit(0); }
           if (deps.vite) { console.log("vite"); process.exit(0); }
           if (deps["react-scripts"]) { console.log("cra"); process.exit(0); }
           if (deps.expo) { console.log("expo"); process.exit(0); }
@@ -163,7 +168,9 @@ export async function startOrRestartDevServer(sandbox: Sandbox): Promise<boolean
       }
       if (fs.existsSync("index.html")) { console.log("static"); process.exit(0); }
       if (fs.existsSync("public/index.html")) { console.log("static-public"); process.exit(0); }
-      console.log("next");
+      if (fs.existsSync("dist/index.html")) { console.log("static-dist"); process.exit(0); }
+      if (fs.existsSync("build/index.html")) { console.log("static-build"); process.exit(0); }
+      console.log(hasNextPages ? "next" : "static");
     '`,
     { cwd: APP_DIR, timeoutMs: 10_000 }
   );
@@ -184,7 +191,11 @@ export async function startOrRestartDevServer(sandbox: Sandbox): Promise<boolean
                 ? `python3 -m http.server 3000 --bind 0.0.0.0 > ${DEV_LOG_PATH} 2>&1`
                 : mode === "static-public"
                   ? `python3 -m http.server 3000 --bind 0.0.0.0 --directory public > ${DEV_LOG_PATH} 2>&1`
-                  : `( [ -x ./node_modules/.bin/next ] && ./node_modules/.bin/next dev -H 0.0.0.0 -p 3000 || npx --yes next dev -H 0.0.0.0 -p 3000 ) > ${DEV_LOG_PATH} 2>&1`;
+                  : mode === "static-dist"
+                    ? `python3 -m http.server 3000 --bind 0.0.0.0 --directory dist > ${DEV_LOG_PATH} 2>&1`
+                    : mode === "static-build"
+                      ? `python3 -m http.server 3000 --bind 0.0.0.0 --directory build > ${DEV_LOG_PATH} 2>&1`
+                      : `( [ -x ./node_modules/.bin/next ] && ./node_modules/.bin/next dev -H 0.0.0.0 -p 3000 || npx --yes next dev -H 0.0.0.0 -p 3000 ) > ${DEV_LOG_PATH} 2>&1`;
 
   // Use E2B's native background process runner with timeoutMs: 0 so dev server never times out
   await sandbox.commands.run(startCmd, {
