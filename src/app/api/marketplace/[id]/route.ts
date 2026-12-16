@@ -345,6 +345,10 @@ export async function GET(
 }
 
 const patchListingSchema = z.object({
+  title: z.string().trim().min(2).max(120).optional(),
+  tagline: z.string().trim().max(220).optional(),
+  description: z.string().trim().max(4000).optional(),
+  tags: z.array(z.string().trim().min(1).max(32)).max(8).optional(),
   previewUrl: z.string().max(400).nullable().optional(),
   screenshots: z
     .array(z.string().startsWith("data:image/").max(800_000))
@@ -353,8 +357,8 @@ const patchListingSchema = z.object({
 });
 
 /**
- * Allows platform admins (or the listing owner) to quickly attach instant screenshots
- * or set a permanent Live Demo URL (e.g. Vercel deployment) right from the showcase page.
+ * Allows the app owner or platform admin to update listing details (title, tagline,
+ * description, tags), attach instant screenshots, or set a permanent Live Demo URL.
  */
 export async function PATCH(
   request: Request,
@@ -366,7 +370,7 @@ export async function PATCH(
   }
 
   const auth = await requireAuthenticatedUser(
-    "Sign in as an administrator to update listing preview media."
+    "Sign in as the app owner or administrator to update this listing."
   );
   if (!auth.ok) return auth.response;
 
@@ -382,7 +386,11 @@ export async function PATCH(
   const parsed = patchListingSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: "Invalid preview media payload (max 4 images under 600KB each)." },
+      {
+        error:
+          parsed.error.issues[0]?.message ||
+          "Invalid listing update payload.",
+      },
       { status: 400 }
     );
   }
@@ -399,9 +407,24 @@ export async function PATCH(
 
   if (!auth.isAdmin && listing.seller_id !== auth.userId) {
     return NextResponse.json(
-      { error: "Only platform administrators can edit listing media." },
+      { error: "Only the app owner or platform admin can edit this listing." },
       { status: 403 }
     );
+  }
+
+  const listingPatch: Record<string, unknown> = {};
+
+  if (parsed.data.title !== undefined) {
+    listingPatch.title = parsed.data.title;
+  }
+  if (parsed.data.tagline !== undefined) {
+    listingPatch.tagline = parsed.data.tagline;
+  }
+  if (parsed.data.description !== undefined) {
+    listingPatch.description = parsed.data.description;
+  }
+  if (parsed.data.tags !== undefined) {
+    listingPatch.tags = parsed.data.tags;
   }
 
   if (parsed.data.previewUrl !== undefined) {
@@ -422,14 +445,32 @@ export async function PATCH(
         );
       }
     }
+    listingPatch.preview_url = cleanUrl;
+  }
 
-    await admin
+  if (Object.keys(listingPatch).length > 0) {
+    listingPatch.updated_at = new Date().toISOString();
+    const { error: updErr } = await admin
       .from("marketplace_listings")
-      .update({
-        preview_url: cleanUrl,
-        updated_at: new Date().toISOString(),
-      })
+      .update(listingPatch)
       .eq("id", id);
+
+    if (updErr) {
+      return NextResponse.json(
+        { error: updErr.message || "Failed to update listing details." },
+        { status: 500 }
+      );
+    }
+
+    if (parsed.data.title) {
+      await admin
+        .from("projects")
+        .update({
+          name: parsed.data.title,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", listing.project_id);
+    }
   }
 
   if (parsed.data.screenshots !== undefined) {

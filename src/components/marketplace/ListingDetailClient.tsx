@@ -27,6 +27,7 @@ import {
   MessageSquare,
   Monitor,
   PackageCheck,
+  Pencil,
   Play,
   RefreshCw,
   Send,
@@ -158,10 +159,16 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
   const [previewRequestedForId, setPreviewRequestedForId] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
 
-  // Admin quick media editor (Screenshots + Live Demo URL)
+  // Admin/Owner quick media & description editor
   const [showMediaEditor, setShowMediaEditor] = useState(false);
   const [demoUrlDraft, setDemoUrlDraft] = useState("");
   const [savingMedia, setSavingMedia] = useState(false);
+  const [editingDetails, setEditingDetails] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [taglineDraft, setTaglineDraft] = useState("");
+  const [descriptionDraft, setDescriptionDraft] = useState("");
+  const [tagsDraft, setTagsDraft] = useState("");
+  const [savingDetails, setSavingDetails] = useState(false);
 
   // Actions state
   const [buying, setBuying] = useState(false);
@@ -200,6 +207,10 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
         const detail = data.listing as MarketplaceDetailDTO;
         setListing(detail);
         setDemoUrlDraft(detail.previewUrl ?? "");
+        setTitleDraft(detail.title);
+        setTaglineDraft(detail.tagline);
+        setDescriptionDraft(detail.description);
+        setTagsDraft(detail.tags.join(", "));
         if (detail.previewUrl && !detail.previewUrl.includes(".e2b.app")) {
           setLivePreviewUrl(detail.previewUrl);
           setShowcaseMode("live");
@@ -371,6 +382,49 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
       }
     } finally {
       setSavingMedia(false);
+    }
+  }
+
+  async function handleSaveDetails(e: React.FormEvent) {
+    e.preventDefault();
+    if (!listing || savingDetails) return;
+    const cleanTitle = titleDraft.trim();
+    if (cleanTitle.length < 2) {
+      setActionMsg("App title must be at least 2 characters.");
+      return;
+    }
+    setSavingDetails(true);
+    setActionMsg(null);
+    try {
+      const parsedTags = tagsDraft
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean)
+        .slice(0, 8);
+      const res = await fetch(
+        `/api/marketplace/${encodeURIComponent(listing.id)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: cleanTitle,
+            tagline: taglineDraft.trim(),
+            description: descriptionDraft.trim(),
+            tags: parsedTags,
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to update description.");
+      setEditingDetails(false);
+      setActionMsg("App title & description updated!");
+      await loadDetail(false);
+    } catch (err) {
+      setActionMsg(
+        err instanceof Error ? err.message : "Could not save description."
+      );
+    } finally {
+      setSavingDetails(false);
     }
   }
 
@@ -1110,26 +1164,130 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
             )}
           </section>
 
-          {/* 2. About This App */}
+          {/* 2. About This App (with Owner/Admin Inline Description Editor) */}
           <section className="rounded-2xl border border-border bg-panel p-6">
-            <h2 className="text-sm font-semibold text-white">
-              About {listing.title}
-            </h2>
-            <p className="mt-3 whitespace-pre-line text-xs leading-relaxed text-slate-300">
-              {listing.description || listing.tagline}
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-white">
+                About {listing.title}
+              </h2>
+              {(listing.isOwnedByViewer || isAdmin) && !editingDetails && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTitleDraft(listing.title);
+                    setTaglineDraft(listing.tagline);
+                    setDescriptionDraft(listing.description);
+                    setTagsDraft(listing.tags.join(", "));
+                    setEditingDetails(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1 text-[11px] font-medium text-slate-300 transition hover:border-indigo-500/50 hover:text-white"
+                >
+                  <Pencil className="h-3 w-3" />
+                  Edit Description
+                </button>
+              )}
+            </div>
 
-            {listing.tags.length > 0 && (
-              <div className="mt-4 flex flex-wrap gap-1.5">
-                {listing.tags.map((tag) => (
-                  <span
-                    key={tag}
-                    className="rounded-full border border-border bg-surface px-2.5 py-0.5 text-[11px] text-slate-300"
+            {editingDetails ? (
+              <form
+                onSubmit={(e) => void handleSaveDetails(e)}
+                className="mt-4 space-y-3"
+              >
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                    App Name
+                  </label>
+                  <input
+                    type="text"
+                    value={titleDraft}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    maxLength={120}
+                    required
+                    className="w-full rounded-xl border border-border bg-surface px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                    Short Tagline (shown on Marketplace cards &amp; hero)
+                  </label>
+                  <input
+                    type="text"
+                    value={taglineDraft}
+                    onChange={(e) => setTaglineDraft(e.target.value)}
+                    maxLength={220}
+                    placeholder="One-line pitch for buyers..."
+                    className="w-full rounded-xl border border-border bg-surface px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                    Full Description
+                  </label>
+                  <textarea
+                    rows={5}
+                    value={descriptionDraft}
+                    onChange={(e) => setDescriptionDraft(e.target.value)}
+                    maxLength={4000}
+                    placeholder="Describe features, workflow, what buyers get, and how to use the app..."
+                    className="w-full rounded-xl border border-border bg-surface px-3 py-2 text-xs leading-relaxed text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                    Tags (comma-separated)
+                  </label>
+                  <input
+                    type="text"
+                    value={tagsDraft}
+                    onChange={(e) => setTagsDraft(e.target.value)}
+                    placeholder="habits, productivity, tracker, nextjs"
+                    className="w-full rounded-xl border border-border bg-surface px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={savingDetails}
+                    onClick={() => setEditingDetails(false)}
+                    className="rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white"
                   >
-                    #{tag}
-                  </span>
-                ))}
-              </div>
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingDetails}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                  >
+                    {savingDetails && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    )}
+                    {savingDetails ? "Saving..." : "Save Changes"}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <>
+                <p className="mt-3 whitespace-pre-line text-xs leading-relaxed text-slate-300">
+                  {listing.description || listing.tagline}
+                </p>
+
+                {listing.tags.length > 0 && (
+                  <div className="mt-4 flex flex-wrap gap-1.5">
+                    {listing.tags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="rounded-full border border-border bg-surface px-2.5 py-0.5 text-[11px] text-slate-300"
+                      >
+                        #{tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </>
             )}
           </section>
 
