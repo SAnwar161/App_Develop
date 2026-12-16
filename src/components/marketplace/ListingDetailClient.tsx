@@ -221,28 +221,36 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
     void loadDetail(shouldTrack);
   }, [listingId, loadDetail]);
 
-  const launchLivePreview = useCallback(async (targetId: string) => {
-    setBootingPreview(true);
-    setPreviewError(null);
-    try {
-      const res = await fetch(
-        `/api/marketplace/${encodeURIComponent(targetId)}/preview`,
-        { method: "POST" }
-      );
-      const data = await res.json();
-      if (!res.ok || !data.previewUrl) {
-        throw new Error(data.error || "Could not launch live app preview.");
+  const launchLivePreview = useCallback(
+    async (targetId: string, forceReload = false) => {
+      setBootingPreview(true);
+      setPreviewError(null);
+      if (forceReload) setLivePreviewUrl(null);
+      try {
+        const res = await fetch(
+          `/api/marketplace/${encodeURIComponent(targetId)}/preview`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ forceReload }),
+          }
+        );
+        const data = await res.json();
+        if (!res.ok || !data.previewUrl) {
+          throw new Error(data.error || "Could not launch live app preview.");
+        }
+        setLivePreviewUrl(String(data.previewUrl));
+        setIframeKey((k) => k + 1);
+      } catch (err) {
+        setPreviewError(
+          err instanceof Error ? err.message : "Live preview could not start."
+        );
+      } finally {
+        setBootingPreview(false);
       }
-      setLivePreviewUrl(String(data.previewUrl));
-      setIframeKey((k) => k + 1);
-    } catch (err) {
-      setPreviewError(
-        err instanceof Error ? err.message : "Live preview could not start."
-      );
-    } finally {
-      setBootingPreview(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   // Automatically boot the live interactive preview for uploaded apps when no permanent demo URL exists
   useEffect(() => {
@@ -658,9 +666,14 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
                     ))}
                     <button
                       type="button"
-                      onClick={() => setIframeKey((k) => k + 1)}
+                      onClick={() =>
+                        listing.hasSnapshot &&
+                        livePreviewUrl.includes(".e2b.app")
+                          ? void launchLivePreview(listing.id, true)
+                          : setIframeKey((k) => k + 1)
+                      }
                       className="rounded-md p-1.5 text-slate-400 hover:bg-panel hover:text-white"
-                      title="Reload preview"
+                      title="Rebuild / reload live preview"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
                     </button>
@@ -698,7 +711,6 @@ export function ListingDetailClient({ listingId }: { listingId: string }) {
                     src={livePreviewUrl}
                     title={`${listing.title} live preview`}
                     className="h-[520px] w-full bg-white"
-                    sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
                   />
                 </div>
                 <p className="mt-2 text-center text-[11px] text-slate-500">

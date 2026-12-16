@@ -350,6 +350,17 @@ export async function getOrCreateSandbox(
         }
         if (ramOk) {
           await bootstrapStarterApp(existing.sandbox);
+          // Self-heal: if a snapshot exists but the sandbox is still showing the blank starter splash page, restore now!
+          if (snapshotKey) {
+            const starterCheck = await safeRunCommand(
+              existing.sandbox,
+              `grep -q "Your Full-Stack Sandbox Is Live" ${APP_DIR}/src/app/page.tsx 2>/dev/null && echo "STARTER" || echo "CUSTOM"`,
+              { cwd: "/home/user", timeoutMs: 8_000 }
+            );
+            if (starterCheck.stdout.trim() === "STARTER") {
+              await restoreProjectSnapshot(existing.sandbox, snapshotKey);
+            }
+          }
           cache.set(projectId, {
             sandboxId: existing.sandboxId,
             previewUrl: existing.previewUrl,

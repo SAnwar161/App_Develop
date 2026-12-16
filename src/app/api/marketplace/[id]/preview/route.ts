@@ -1,18 +1,25 @@
 import { NextResponse } from "next/server";
 import { UUID_REGEX } from "@/lib/auth/api-guard";
 import { getOrCreateSandbox, isE2BConfigured } from "@/lib/sandbox/e2b";
+import { restoreProjectSnapshot } from "@/lib/sandbox/snapshot";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 
 export const maxDuration = 120;
 
-async function isUrlAlive(url: string): Promise<boolean> {
+async function isUrlAliveAndCustom(url: string): Promise<boolean> {
   try {
     const res = await fetch(url, {
       method: "GET",
       redirect: "follow",
-      signal: AbortSignal.timeout(4500),
+      signal: AbortSignal.timeout(5000),
     });
-    return res.status >= 200 && res.status < 500;
+    if (res.status < 200 || res.status >= 500) return false;
+    const html = (await res.text().catch(() => "")).slice(0, 6000);
+    // Reject cached E2B URLs that are accidentally still serving the blank starter splash page
+    if (html.includes("Your Full-Stack Sandbox Is Live")) {
+      return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -25,13 +32,18 @@ async function isUrlAlive(url: string): Promise<boolean> {
  * Never exposes source files, ZIP downloads, or Studio editing access.
  */
 export async function POST(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   const { id } = await context.params;
   if (!UUID_REGEX.test(id)) {
     return NextResponse.json({ error: "Invalid listing ID." }, { status: 400 });
   }
+
+  const reqBody = await request.json().catch(() => ({})) as {
+    forceReload?: boolean;
+  };
+  const forceReload = Boolean(reqBody?.forceReload);
 
   const admin = createAdminSupabaseClient();
   if (!admin) {
@@ -85,9 +97,9 @@ export async function POST(
     });
   }
 
-  // 2. Reuse already-warm E2B preview URL if it is still alive
+  // 2. Reuse already-warm E2B preview URL ONLY if it is alive AND serving the real app (not starter page)
   const cachedE2bUrl = project.preview_url || listing.preview_url || null;
-  if (cachedE2bUrl && (await isUrlAlive(cachedE2bUrl))) {
+  if (!forceReload && cachedE2bUrl && (await isUrlAliveAndCustom(cachedE2bUrl))) {
     return NextResponse.json({
       ok: true,
       previewUrl: cachedE2bUrl,
@@ -95,7 +107,7 @@ export async function POST(
     });
   }
 
-  // 3. Boot an on-demand read-only E2B demo sandbox from the saved cloud snapshot
+  // 3. Boot/connect an on-demand read-only E2B demo sandbox from the saved cloud snapshot
   if (!project.snapshot_key) {
     return NextResponse.json(
       { error: "No cloud snapshot available to boot a live preview yet." },
@@ -113,9 +125,17 @@ export async function POST(
   try {
     const session = await getOrCreateSandbox(
       project.id,
-      project.sandbox_id ?? null,
+      forceReload ? null : (project.sandbox_id ?? null),
       project.snapshot_key
     );
+
+    // Double-check that the running container isn't serving the starter splash page
+    if (
+      forceReload ||
+      !(await isUrlAliveAndCustom(session.previewUrl))
+    ) {
+      await restoreProjectSnapshot(session.sandbox, project.snapshot_key);
+    }
 
     // Cache the warm sandbox_id & preview_url on the project so subsequent visitors load instantly
     await admin

@@ -78,34 +78,54 @@ export async function restoreProjectSnapshot(
   const arrayBuffer = await data.arrayBuffer();
   await sandbox.files.write(SNAPSHOT_TMP_ARCHIVE, arrayBuffer);
 
-  // Extract snapshot over /home/user/app, clean starter src/app if snapshot uses root app/ or static index.html,
-  // install any missing packages from package.json, and sync Prisma if prisma/schema.prisma exists.
+  // Clean out starter app source/config files (preserving node_modules & .git) so starter splash page
+  // can NEVER shadow an uploaded Next.js (src/app, app/, pages/), Vite, or static HTML app.
   const restoreCmd = `
-LIST=$(tar -tzf ${SNAPSHOT_TMP_ARCHIVE} 2>/dev/null || true)
-if echo "$LIST" | grep -qE '^(\\./)?app/page\\.(tsx|jsx|ts|js)$' && ! echo "$LIST" | grep -qE '^(\\./)?src/app/page\\.(tsx|jsx|ts|js)$'; then
-  rm -rf ${APP_DIR}/src/app
+set -e
+rm -rf ${APP_DIR}/src ${APP_DIR}/app ${APP_DIR}/pages ${APP_DIR}/public ${APP_DIR}/prisma ${APP_DIR}/.next ${APP_DIR}/index.html ${APP_DIR}/next.config.* ${APP_DIR}/tailwind.config.* ${APP_DIR}/postcss.config.* ${APP_DIR}/tsconfig.json
+tar -xzf ${SNAPSHOT_TMP_ARCHIVE} -C ${APP_DIR}
+rm -f ${SNAPSHOT_TMP_ARCHIVE}
+cd ${APP_DIR}
+
+# If the archive had an extra wrapper directory (no package.json/index.html at root, single subdir with one), unwrap it
+if [ ! -f package.json ] && [ ! -f index.html ]; then
+  SUB=$(find . -maxdepth 2 \\( -name package.json -o -name index.html \\) -not -path './node_modules/*' | head -n 1 || true)
+  if [ -n "$SUB" ]; then
+    SUBDIR=$(dirname "$SUB")
+    if [ "$SUBDIR" != "." ]; then
+      cp -a "$SUBDIR/." . && rm -rf "$SUBDIR"
+    fi
+  fi
 fi
-if echo "$LIST" | grep -qE '^(\\./)?index\\.html$' && ! echo "$LIST" | grep -qE '^(\\./)?src/app/page\\.(tsx|jsx|ts|js)$'; then
-  rm -rf ${APP_DIR}/src/app ${APP_DIR}/package.json
-fi
-tar -xzf ${SNAPSHOT_TMP_ARCHIVE} -C ${APP_DIR} && rm -f ${SNAPSHOT_TMP_ARCHIVE} && cd ${APP_DIR}
+
 if [ -f package.json ]; then
   node -e '
     const fs = require("fs");
     const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-    const deps = Object.keys({ ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) });
-    const missing = deps.filter((d) => !fs.existsSync("node_modules/" + d));
+    const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+    const missing = Object.keys(deps).filter((d) => !fs.existsSync("node_modules/" + d));
     if (missing.length > 0) process.exit(42);
-  ' || npm install --no-audit --no-fund
+    // Also detect major Next.js version mismatch (e.g. uploaded Next 15 over prewarmed Next 14)
+    if (deps.next && fs.existsSync("node_modules/next/package.json")) {
+      const installedNext = JSON.parse(fs.readFileSync("node_modules/next/package.json", "utf8")).version || "";
+      const wantedMajor = String(deps.next).match(/(\\d+)/)?.[1];
+      const installedMajor = installedNext.split(".")[0];
+      if (wantedMajor && installedMajor && wantedMajor !== installedMajor) process.exit(42);
+    }
+  ' || npm install --legacy-peer-deps --no-audit --no-fund || true
 fi
+
 if [ -f prisma/schema.prisma ]; then
-  npx prisma generate && npx prisma db push --accept-data-loss
+  npx prisma generate || true
+  if grep -qiE 'provider\\s*=\\s*"sqlite"' prisma/schema.prisma; then
+    npx prisma db push --accept-data-loss || true
+  fi
 fi
 `.trim();
 
   const extract = await safeRunCommand(sandbox, restoreCmd, {
     cwd: "/home/user",
-    timeoutMs: 150_000,
+    timeoutMs: 180_000,
   });
 
   if (extract.exitCode !== 0) {
